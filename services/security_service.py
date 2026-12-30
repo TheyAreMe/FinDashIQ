@@ -208,6 +208,74 @@ def validate_outbound_webhook_url(url: str, allowed_hosts: set[str] | frozenset[
     return True, ""
 
 
+def validate_ai_base_url(url: str, allow_local: bool = False) -> tuple[bool, str]:
+    """
+    Validates an OpenAI-compatible custom AI base URL against SSRF:
+    - Strips whitespace and trailing '/'.
+    - Requires http/https scheme, valid hostname, and no embedded credentials.
+    - When allow_local=True and hostname is loopback ('localhost', '127.0.0.1', '::1'),
+      permits http:// or https://.
+    - Otherwise enforces https:// and blocks private, loopback, link-local, multicast,
+      reserved, unspecified, and local/internal hostnames and resolved IPs.
+    """
+    raw = str(url or "").strip().rstrip("/")
+    if not raw:
+        return False, "Base URL is required."
+
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False, "Malformed base URL."
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return False, "Base URL must start with http:// or https://."
+
+    if parsed.username or parsed.password:
+        return False, "Base URL must not include embedded credentials."
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return False, "Base URL must include a valid hostname."
+
+    if allow_local and hostname in ("localhost", "127.0.0.1", "::1"):
+        return True, ""
+
+    if scheme != "https":
+        return False, "Custom AI base URL must use https:// (enable local endpoints for localhost/Ollama)."
+
+    # Check literal IP host immediately
+    try:
+        ipaddress.ip_address(hostname)
+        if _is_disallowed_ip(hostname):
+            return False, f"Blocked private or non-routable IP target ({hostname})."
+        return True, ""
+    except ValueError:
+        pass
+
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local") or hostname.endswith(".internal"):
+        return False, f"Blocked local/internal hostname ({hostname})."
+
+    port = parsed.port or 443
+    try:
+        addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        return False, f"Could not resolve hostname '{hostname}': {exc}"
+    except Exception as exc:
+        return False, f"Base URL host validation failed: {exc}"
+
+    if not addr_infos:
+        return False, f"No network addresses resolved for '{hostname}'."
+
+    for info in addr_infos:
+        sockaddr = info[4]
+        ip_candidate = sockaddr[0] if sockaddr else ""
+        if _is_disallowed_ip(ip_candidate):
+            return False, f"Blocked private or non-routable resolved IP ({ip_candidate}) for '{hostname}'."
+
+    return True, ""
+
+
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter."""
 

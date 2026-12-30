@@ -320,8 +320,121 @@ async function renderPrimaryChart(timeseries, renderGen = null) {
 
     const themeOpts = getChartThemeDefaults();
 
+    // Optional AI Trade Levels Horizontal Annotations (Entry Zone, Stop-Loss, TP1, TP2)
+    const aiYaxisAnnotations = [];
+    if (state?.overlays?.aiTargets) {
+        const activeStock = state.stocksData?.[state.activeTicker] || state.watchlistData?.[state.activeTicker];
+        const levels = activeStock?.aiAnalysis?.tradeLevels || null;
+        if (levels) {
+            const instCurr = activeStock?.profile?.currency || 'USD';
+            const currSym = (typeof getCurrencySymbol === 'function') ? getCurrencySymbol(instCurr) : '$';
+            const labelBg = state.theme === 'bright' ? '#ffffff' : '#0f172a';
+            const parseNum = (v) => {
+                if (typeof v === 'number' && Number.isFinite(v)) return v;
+                if (typeof v === 'string') {
+                    const m = v.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+                    if (m) {
+                        const n = parseFloat(m[0]);
+                        return Number.isFinite(n) ? n : null;
+                    }
+                }
+                return null;
+            };
+
+            let entryLow = parseNum(levels.entryLow);
+            let entryHigh = parseNum(levels.entryHigh);
+            if ((entryLow === null || entryHigh === null) && typeof levels.entryZone === 'string') {
+                const parts = levels.entryZone.split(/[\–\—\-]/).map(s => parseNum(s)).filter(n => n !== null);
+                if (parts.length >= 2) {
+                    entryLow = parts[0];
+                    entryHigh = parts[1];
+                } else if (parts.length === 1) {
+                    entryLow = parts[0];
+                    entryHigh = parts[0];
+                }
+            }
+
+            if (entryLow !== null && entryHigh !== null) {
+                const y1 = Math.min(entryLow, entryHigh);
+                const y2 = Math.max(entryLow, entryHigh);
+                if (y2 > y1) {
+                    aiYaxisAnnotations.push({
+                        y: y1,
+                        y2: y2,
+                        borderColor: '#8b5cf6',
+                        fillColor: 'rgba(139, 92, 246, 0.16)',
+                        opacity: 0.4,
+                        label: {
+                            borderColor: '#8b5cf6',
+                            style: { color: '#c084fc', background: labelBg, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                            text: `Entry ${currSym}${y1.toFixed(2)}–${currSym}${y2.toFixed(2)}`
+                        }
+                    });
+                } else {
+                    aiYaxisAnnotations.push({
+                        y: y1,
+                        borderColor: '#8b5cf6',
+                        strokeDashArray: 2,
+                        borderWidth: 1.5,
+                        label: {
+                            borderColor: '#8b5cf6',
+                            style: { color: '#c084fc', background: labelBg, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                            text: `Entry ${currSym}${y1.toFixed(2)}`
+                        }
+                    });
+                }
+            }
+
+            const sl = parseNum(levels.stopLoss);
+            if (sl !== null) {
+                aiYaxisAnnotations.push({
+                    y: sl,
+                    borderColor: '#ef4444',
+                    strokeDashArray: 4,
+                    borderWidth: 1.8,
+                    label: {
+                        borderColor: '#ef4444',
+                        style: { color: '#ef4444', background: labelBg, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                        text: `SL ${currSym}${sl.toFixed(2)}`
+                    }
+                });
+            }
+
+            const tp1 = parseNum(levels.target1);
+            if (tp1 !== null) {
+                aiYaxisAnnotations.push({
+                    y: tp1,
+                    borderColor: '#10b981',
+                    strokeDashArray: 0,
+                    borderWidth: 2,
+                    label: {
+                        borderColor: '#10b981',
+                        style: { color: '#10b981', background: labelBg, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                        text: `TP1 ${currSym}${tp1.toFixed(2)}`
+                    }
+                });
+            }
+
+            const tp2 = parseNum(levels.target2);
+            if (tp2 !== null) {
+                aiYaxisAnnotations.push({
+                    y: tp2,
+                    borderColor: '#06b6d4',
+                    strokeDashArray: 5,
+                    borderWidth: 1.8,
+                    label: {
+                        borderColor: '#06b6d4',
+                        style: { color: '#06b6d4', background: labelBg, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                        text: `TP2 ${currSym}${tp2.toFixed(2)}`
+                    }
+                });
+            }
+        }
+    }
+
     const options = {
         series: seriesData,
+        annotations: aiYaxisAnnotations.length > 0 ? { yaxis: aiYaxisAnnotations } : undefined,
         chart: {
             id: 'primaryStockChart',
             type: 'line',

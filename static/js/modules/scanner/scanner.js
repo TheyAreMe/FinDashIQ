@@ -901,10 +901,197 @@ function reorderScannerOpportunities(draggedTicker, targetTicker, isAfter) {
     renderScannerResults(oppList);
 }
 
+// =============================================================
+// U4: SCANNER SORTING & BATCH WATCHLIST SELECTION
+// =============================================================
+
+function ensureScannerSelectionSet() {
+    if (!(state._scannerSelectedTickers instanceof Set)) {
+        state._scannerSelectedTickers = new Set(Array.isArray(state._scannerSelectedTickers) ? state._scannerSelectedTickers : []);
+    }
+    return state._scannerSelectedTickers;
+}
+
+function getSortedScannerOpportunities(oppList) {
+    const list = Array.isArray(oppList) ? [...oppList] : [];
+    const sortEl = document.getElementById('scannerSortSelect');
+    const sortKey = sortEl?.value || state._scannerSort || 'conviction_desc';
+    state._scannerSort = sortKey;
+
+    const toNum = (v) => {
+        if (v === null || v === undefined || v === '' || v === '--') return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+    };
+
+    const getVol = (item) => {
+        const direct = toNum(item?.volumeRatio ?? item?.volRatio);
+        if (direct !== null) return direct;
+        const raw = item?.viralCatalyst?.volRatio;
+        if (typeof raw === 'string') {
+            const parsed = parseFloat(raw);
+            if (Number.isFinite(parsed)) return parsed;
+        }
+        return null;
+    };
+
+    const tieBreak = (a, b) => {
+        const ca = toNum(a?.convictionScore) ?? -Infinity;
+        const cb = toNum(b?.convictionScore) ?? -Infinity;
+        if (cb !== ca) return cb - ca;
+        const da = toNum(a?.changePercent) ?? -Infinity;
+        const db = toNum(b?.changePercent) ?? -Infinity;
+        if (db !== da) return db - da;
+        return String(a?.ticker || '').localeCompare(String(b?.ticker || ''));
+    };
+
+    list.sort((a, b) => {
+        if (sortKey === 'volume_desc') {
+            const va = getVol(a);
+            const vb = getVol(b);
+            if (va === null && vb === null) return tieBreak(a, b);
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            if (vb !== va) return vb - va;
+            return tieBreak(a, b);
+        }
+        if (sortKey === 'change_desc') {
+            const ca = toNum(a?.changePercent);
+            const cb = toNum(b?.changePercent);
+            if (ca === null && cb === null) return tieBreak(a, b);
+            if (ca === null) return 1;
+            if (cb === null) return -1;
+            if (cb !== ca) return cb - ca;
+            return tieBreak(a, b);
+        }
+        if (sortKey === 'rsi_asc') {
+            const ra = toNum(a?.rsi);
+            const rb = toNum(b?.rsi);
+            if (ra === null && rb === null) return tieBreak(a, b);
+            if (ra === null) return 1;
+            if (rb === null) return -1;
+            if (ra !== rb) return ra - rb;
+            return tieBreak(a, b);
+        }
+        // Default: conviction_desc
+        const xa = toNum(a?.convictionScore);
+        const xb = toNum(b?.convictionScore);
+        if (xa === null && xb === null) return tieBreak(a, b);
+        if (xa === null) return 1;
+        if (xb === null) return -1;
+        if (xb !== xa) return xb - xa;
+        return tieBreak(a, b);
+    });
+    return list;
+}
+
+function handleScannerSortChange(sortKey) {
+    state._scannerSort = sortKey || 'conviction_desc';
+    const searchInput = document.getElementById('scannerSearchQuery');
+    const q = (searchInput?.value || '').trim();
+    if (q) {
+        handleScannerSearchFilter(q);
+    } else {
+        const opps = state.allScannerOpportunities || state.scannerResults?.opportunities || [];
+        renderScannerResults(opps);
+    }
+}
+
+function updateScannerBatchBar() {
+    const selected = ensureScannerSelectionSet();
+    const count = selected.size;
+    const countText = document.getElementById('scannerBatchCountText');
+    const addSelectedBtn = document.getElementById('btnScannerAddSelected');
+    const clearBtn = document.getElementById('btnScannerClearSelection');
+    if (countText) countText.textContent = `${count} selected`;
+    if (addSelectedBtn) {
+        addSelectedBtn.disabled = count === 0;
+        const label = addSelectedBtn.querySelector('span');
+        if (label) label.textContent = `Add Selected (${count})`;
+    }
+    if (clearBtn) {
+        clearBtn.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+}
+
+function toggleScannerSelection(ticker, checked) {
+    const clean = String(ticker || '').trim().toUpperCase();
+    if (!clean) return;
+    const selected = ensureScannerSelectionSet();
+    if (checked) {
+        selected.add(clean);
+    } else {
+        selected.delete(clean);
+    }
+    updateScannerBatchBar();
+}
+
+function clearScannerSelection() {
+    const selected = ensureScannerSelectionSet();
+    selected.clear();
+    document.querySelectorAll('.scanner-batch-check').forEach(cb => {
+        cb.checked = false;
+    });
+    updateScannerBatchBar();
+}
+
+async function batchAddScannerToWatchlist(mode = 'selected') {
+    const selected = ensureScannerSelectionSet();
+    let targets = [];
+    if (mode === 'top5') {
+        const source = state._lastRenderedScannerOpps || state.allScannerOpportunities || state.scannerResults?.opportunities || [];
+        targets = source
+            .map(item => String(item?.ticker || '').trim().toUpperCase())
+            .filter(t => t && !state.watchlistTickers.includes(t))
+            .slice(0, 5);
+    } else {
+        targets = Array.from(selected).filter(t => t && !state.watchlistTickers.includes(t));
+    }
+
+    if (targets.length === 0) {
+        if (typeof showToast === 'function') {
+            showToast(mode === 'top5' ? 'Top 5 opportunities are already in your Watchlist.' : 'Select at least one ticker not already in your Watchlist.', 'info');
+        }
+        return;
+    }
+
+    targets.forEach(t => {
+        if (!state.watchlistTickers.includes(t)) {
+            state.watchlistTickers.push(t);
+        }
+    });
+
+    if (mode !== 'top5') {
+        selected.clear();
+    } else {
+        targets.forEach(t => selected.delete(t));
+    }
+
+    renderWatchlistTags();
+    await saveWatchlistServer();
+    fetchWatchlistAnalysis(false);
+    updateScannerBatchBar();
+
+    const searchInput = document.getElementById('scannerSearchQuery');
+    const q = (searchInput?.value || '').trim();
+    if (q) {
+        handleScannerSearchFilter(q);
+    } else {
+        renderScannerResults(state.allScannerOpportunities || state.scannerResults?.opportunities || []);
+    }
+
+    if (typeof showToast === 'function') {
+        showToast(`Added ${targets.length} ticker${targets.length === 1 ? '' : 's'} to Watchlist: ${targets.join(', ')}`, 'success');
+    }
+}
+
 function renderScannerResults(opportunities) {
-    const oppList = Array.isArray(opportunities)
+    const rawOppList = Array.isArray(opportunities)
         ? opportunities
         : (opportunities?.opportunities || state.scannerResults?.opportunities || []);
+    const oppList = getSortedScannerOpportunities(rawOppList);
+    state._lastRenderedScannerOpps = oppList;
+    updateScannerBatchBar();
 
     const viewMode = state.scannerViewMode || localStorage.getItem('findashiq_scanner_view') || 'cards';
     state.scannerViewMode = viewMode;
@@ -1022,6 +1209,8 @@ function renderScannerCards(oppList) {
         const cmfDisplay = (item.cmf !== null && item.cmf !== undefined) ? `${item.cmf > 0 ? '+' : ''}${item.cmf.toFixed(2)}` : '--';
         const vwapDisplay = item.vwap ? formatPrice(item.vwap, instCurr, baseCurr) : '--';
         const isAlreadyInWatchlist = state.watchlistTickers.includes(item.ticker);
+        const isSelected = ensureScannerSelectionSet().has(String(item.ticker || '').toUpperCase());
+        const safeTicker = escapeHtml(item.ticker);
 
         const marketBadgeMap = {
             'us': '🏛️ US',
@@ -1034,16 +1223,23 @@ function renderScannerCards(oppList) {
         const mktBadgeText = marketBadgeMap[item.market] || '🌐 Global';
 
         const compName = getAssetCompanyName(item.ticker, item);
+        const safeCompName = escapeHtml(compName);
         card.innerHTML = `
             <div class="scanner-card-header">
                 <div class="scanner-card-title-col">
                     <div style="display: flex; align-items: center; gap: 6px;">
+                        <input type="checkbox" class="scanner-batch-check" data-ticker="${safeTicker}"
+                            ${isSelected ? 'checked' : ''}
+                            onclick="event.stopPropagation()"
+                            onchange="toggleScannerSelection('${safeTicker}', this.checked)"
+                            aria-label="Select ${safeTicker} for batch Watchlist add"
+                            title="Select ${safeTicker} for batch add">
                         <div class="card-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
                             <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                         </div>
-                        <span class="scanner-card-symbol">${item.ticker}</span>
+                        <span class="scanner-card-symbol">${safeTicker}</span>
                         <span class="badge-pill ${item.badgeClass || 'badge-neutral'} scanner-bias-badge">
-                            ${item.directionalBias || 'Neutral'}
+                            ${escapeHtml(item.directionalBias || 'Neutral')}
                         </span>
                         ${item.viralCatalyst ? `
                         <div class="catalyst-indicator-wrapper" onmouseenter="positionCatalystPopover(this)" onclick="handleScannerCatalystClick('${item.ticker}', event)" title="View Catalyst News">
@@ -1066,7 +1262,7 @@ function renderScannerCards(oppList) {
                         </div>
                         ` : ''}
                     </div>
-                    <div class="scanner-card-name" title="${compName}">${compName}</div>
+                    <div class="scanner-card-name" title="${safeCompName}">${safeCompName}</div>
                 </div>
 
                 <div class="scanner-card-badges">
@@ -1385,6 +1581,10 @@ async function addScannedStockToWatchlist(ticker, btn) {
 if (typeof window !== 'undefined') {
     window.addTickerFromScanner = addScannedStockToWatchlist;
     window.addScannedStockToWatchlist = addScannedStockToWatchlist;
+    window.handleScannerSortChange = handleScannerSortChange;
+    window.toggleScannerSelection = toggleScannerSelection;
+    window.clearScannerSelection = clearScannerSelection;
+    window.batchAddScannerToWatchlist = batchAddScannerToWatchlist;
 }
 
 // -------------------------------------------------------------

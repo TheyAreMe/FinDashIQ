@@ -68,6 +68,71 @@
         </div>
     </div>
 
+    <!-- U1: Portfolio Breadth Summary Strip -->
+    <div id="watchlistBreadthStrip" class="watchlist-breadth-strip" aria-label="Watchlist Breadth Summary">
+        <div class="wl-breadth-item">
+            <span class="wl-breadth-label">Advancers / Decliners</span>
+            <span id="wlBreadthAdvDec" class="wl-breadth-val mono">-- / --</span>
+        </div>
+        <div class="wl-breadth-item">
+            <span class="wl-breadth-label">Avg Conviction</span>
+            <span id="wlBreadthAvgConv" class="wl-breadth-val mono">--%</span>
+        </div>
+        <div class="wl-breadth-item">
+            <span class="wl-breadth-label">Top Mover</span>
+            <span id="wlBreadthTopMover" class="wl-breadth-val mono">--</span>
+        </div>
+        <div class="wl-breadth-item">
+            <span class="wl-breadth-label">Active Catalysts</span>
+            <span id="wlBreadthCatalysts" class="wl-breadth-val mono">0</span>
+        </div>
+    </div>
+
+    <!-- U1: Watchlist Search, Filter Pills & Sort Toolbar -->
+    <div id="watchlistFilterToolbar" class="watchlist-filter-toolbar">
+        <div class="wl-filter-search-wrap">
+            <i data-lucide="search" class="wl-filter-search-icon" style="width: 14px; height: 14px;"></i>
+            <input type="text" id="watchlistFilterSearch" class="wl-filter-search-input"
+                placeholder="Filter by ticker or company..." oninput="handleWatchlistSearch(this.value)"
+                aria-label="Filter watchlist by ticker or company name">
+        </div>
+
+        <div class="wl-filter-pills" role="group" aria-label="Signal Filter Pills">
+            <button type="button" class="wl-filter-pill active" data-wl-filter="all" onclick="setWatchlistFilter('all')">All<span class="wl-pill-count" data-wl-count="all"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="bullish" onclick="setWatchlistFilter('bullish')">Bullish<span class="wl-pill-count" data-wl-count="bullish"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="neutral" onclick="setWatchlistFilter('neutral')">Neutral<span class="wl-pill-count" data-wl-count="neutral"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="bearish" onclick="setWatchlistFilter('bearish')">Bearish<span class="wl-pill-count" data-wl-count="bearish"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="gainers" onclick="setWatchlistFilter('gainers')">1D Gainers<span class="wl-pill-count" data-wl-count="gainers"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="catalyst" onclick="setWatchlistFilter('catalyst')">Catalyst<span class="wl-pill-count" data-wl-count="catalyst"></span></button>
+            <button type="button" class="wl-filter-pill" data-wl-filter="oversold" onclick="setWatchlistFilter('oversold')">Oversold (RSI&lt;35)<span class="wl-pill-count" data-wl-count="oversold"></span></button>
+        </div>
+
+        <div class="wl-sort-wrap">
+            <label for="watchlistSortSelect" class="wl-sort-label">Sort:</label>
+            <select id="watchlistSortSelect" class="wl-sort-select" onchange="setWatchlistSort(this.value)" aria-label="Sort watchlist">
+                <option value="custom">Custom Order</option>
+                <option value="conviction_desc">AI Conviction (High → Low)</option>
+                <option value="conviction_asc">AI Conviction (Low → High)</option>
+                <option value="change_desc">1D Change (Top Gainers)</option>
+                <option value="change_asc">1D Change (Top Losers)</option>
+                <option value="trend_desc">Trend Return (High → Low)</option>
+                <option value="trend_asc">Trend Return (Low → High)</option>
+                <option value="price_desc">Price (High → Low)</option>
+                <option value="price_asc">Price (Low → High)</option>
+                <option value="rsi_asc">RSI (Oversold → Overbought)</option>
+                <option value="rsi_desc">RSI (Overbought → Oversold)</option>
+                <option value="cmf_desc">CMF Flow (Strongest Inflow)</option>
+                <option value="cmf_asc">CMF Flow (Strongest Outflow)</option>
+                <option value="ticker_asc">Ticker (A → Z)</option>
+                <option value="ticker_desc">Ticker (Z → A)</option>
+            </select>
+            <button type="button" id="watchlistReorderHint" class="wl-reorder-hint" style="display: none;" onclick="clearWatchlistFilters()" title="Click to reset sort &amp; filters and unlock drag-and-drop reorder">
+                <i data-lucide="lock" style="width: 11px; height: 11px;"></i>
+                <span>Reorder locked • Reset</span>
+            </button>
+        </div>
+    </div>
+
     <!-- Recommendation Cards Grid (Active when viewMode is 'cards') -->
     <div id="watchlistCardsGrid" class="watchlist-cards-grid">
         <!-- Shimmer Skeleton Placeholders while hydrating -->
@@ -97,14 +162,14 @@
                         <tr>
                             <th class="col-sticky-drag"
                                 style="width: 32px; padding: 14px 4px 14px 12px; text-align: center;"></th>
-                            <th class="col-sticky-asset" style="min-width: 160px;">Asset / Company</th>
-                            <th style="min-width: 110px; text-align: right;">Price</th>
-                            <th style="min-width: 100px; text-align: right;">1D Change</th>
-                            <th style="min-width: 85px; text-align: center;">6M Trend</th>
+                            <th class="col-sticky-asset wl-sortable-th" data-sort-col="ticker" style="min-width: 160px;" onclick="setWatchlistSortColumn('ticker')" title="Click to sort by Asset / Ticker">Asset / Company <span class="wl-sort-indicator"></span></th>
+                            <th class="wl-sortable-th" data-sort-col="price" style="min-width: 110px; text-align: right;" onclick="setWatchlistSortColumn('price')" title="Click to sort by Price">Price <span class="wl-sort-indicator"></span></th>
+                            <th class="wl-sortable-th" data-sort-col="change" style="min-width: 100px; text-align: right;" onclick="setWatchlistSortColumn('change')" title="Click to sort by 1D Change">1D Change <span class="wl-sort-indicator"></span></th>
+                            <th class="wl-sortable-th" data-sort-col="trend" style="min-width: 85px; text-align: center;" onclick="setWatchlistSortColumn('trend')" title="Click to sort by Trend Return">6M Trend <span class="wl-sort-indicator"></span></th>
                             <th style="min-width: 100px; text-align: center;">SuperTrend</th>
-                            <th style="min-width: 85px; text-align: center;">RSI(14)</th>
-                            <th style="min-width: 85px; text-align: center;">CMF Flow</th>
-                            <th style="min-width: 120px; text-align: center;">AI Conviction</th>
+                            <th class="wl-sortable-th" data-sort-col="rsi" style="min-width: 85px; text-align: center;" onclick="setWatchlistSortColumn('rsi')" title="Click to sort by RSI(14)">RSI(14) <span class="wl-sort-indicator"></span></th>
+                            <th class="wl-sortable-th" data-sort-col="cmf" style="min-width: 85px; text-align: center;" onclick="setWatchlistSortColumn('cmf')" title="Click to sort by CMF Flow">CMF Flow <span class="wl-sort-indicator"></span></th>
+                            <th class="wl-sortable-th" data-sort-col="conviction" style="min-width: 120px; text-align: center;" onclick="setWatchlistSortColumn('conviction')" title="Click to sort by AI Conviction">AI Conviction <span class="wl-sort-indicator"></span></th>
                             <th style="min-width: 110px; text-align: center;">News Catalyst</th>
                             <th style="min-width: 110px; text-align: center;">Actions</th>
                         </tr>

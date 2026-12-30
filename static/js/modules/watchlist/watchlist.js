@@ -56,6 +56,7 @@ function switchTopTab(tabKey, options = {}) {
         }, 60);
     } else if (tabKey === 'watchlist') {
         renderWatchlist();
+        loadMacroPulseRibbon(false);
     } else if (tabKey === 'scanner') {
         if (state.scannerResults && state.scannerResults.opportunities && state.scannerResults.opportunities.length > 0) {
             const searchInput = document.getElementById('scannerSearchQuery');
@@ -88,6 +89,9 @@ function switchTopTab(tabKey, options = {}) {
     } else if (tabKey === 'notifications') {
         populateAlertTickerOptions();
         renderAlerts();
+        if (typeof loadAlertHistory === 'function') {
+            loadAlertHistory();
+        }
     }
 
     if (typeof refreshIcons === 'function') {
@@ -196,6 +200,7 @@ async function initWatchlist() {
 
     renderWatchlistTags();
     renderWatchlist();
+    loadMacroPulseRibbon(false);
     await fetchWatchlistAnalysis();
 }
 
@@ -245,7 +250,9 @@ async function fetchWatchlistAnalysis(forceRefresh = false) {
                         ...existing,
                         ...fastData.stocks[tk],
                         timeseries: (existing.timeseries && existing.timeseries.length > 0 && typeof existing.timeseries[0]?.open === 'number') ? existing.timeseries : (fastData.stocks[tk].timeseries || []),
-                        aiAnalysis: existing.aiAnalysis || fastData.stocks[tk].aiAnalysis || null
+                        aiAnalysis: (existing.aiAnalysis || fastData.stocks[tk].aiAnalysis)
+                            ? { ...(existing.aiAnalysis || {}), ...(fastData.stocks[tk].aiAnalysis || {}) }
+                            : null
                     };
                 });
 
@@ -347,6 +354,567 @@ function setWatchlistViewMode(mode) {
     renderWatchlist();
 }
 
+// =============================================================
+// F3: COLLAPSIBLE MACRO PULSE & VIX REGIME RIBBON
+// =============================================================
+
+const MACRO_RIBBON_COLLAPSE_KEY = 'findashiq_macro_ribbon_collapsed';
+
+function applyMacroPulseCollapseState(collapsed) {
+    const ribbon = document.getElementById('macroPulseRibbon');
+    const toggleBtn = document.getElementById('btnMacroPulseToggle');
+    const toggleIcon = document.getElementById('macroPulseToggleIcon');
+    if (ribbon) ribbon.classList.toggle('is-collapsed', Boolean(collapsed));
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    if (toggleIcon) toggleIcon.setAttribute('data-lucide', collapsed ? 'chevron-down' : 'chevron-up');
+    if (typeof refreshIcons === 'function' && ribbon) refreshIcons(ribbon);
+}
+
+function toggleMacroPulseRibbon() {
+    const ribbon = document.getElementById('macroPulseRibbon');
+    const nextCollapsed = ribbon ? !ribbon.classList.contains('is-collapsed') : false;
+    try {
+        localStorage.setItem(MACRO_RIBBON_COLLAPSE_KEY, nextCollapsed ? '1' : '0');
+    } catch (e) { }
+    applyMacroPulseCollapseState(nextCollapsed);
+}
+
+function formatMacroPrice(price, unit) {
+    if (price === null || price === undefined || Number.isNaN(Number(price))) return '--';
+    const num = Number(price);
+    if (unit === '%') return `${num.toFixed(2)}%`;
+    if (unit === '$') {
+        if (num >= 1000) return `$${num.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+        return `$${num.toFixed(2)}`;
+    }
+    return num.toFixed(2);
+}
+
+function renderMacroPulseDemoHint() {
+    const badge = document.getElementById('macroRegimeBadge');
+    const itemsEl = document.getElementById('macroPulseItems');
+    if (badge) {
+        badge.className = 'macro-regime-badge regime-calm';
+        badge.innerHTML = `<span class="macro-regime-dot"></span><span>Regime: Demo</span>`;
+    }
+    if (itemsEl) {
+        itemsEl.innerHTML = `<span class="macro-pulse-demo-hint">Sign in to load live SPY, QQQ, VIX, 10Y, Gold &amp; BTC macro pulse.</span>`;
+    }
+}
+
+let _macroPulseInFlight = null;
+let _macroPulseRetryTimer = null;
+let _macroPulseAutoRefreshTimer = null;
+
+function _ensureMacroPulseAutoRefresh() {
+    if (_macroPulseAutoRefreshTimer || typeof setInterval !== 'function') return;
+    _macroPulseAutoRefreshTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (state.isDemoMode || !state.user) return;
+        loadMacroPulseRibbon(false);
+    }, 300000); // 5 minutes
+}
+
+async function loadMacroPulseRibbon(force = false) {
+    const ribbon = document.getElementById('macroPulseRibbon');
+    if (!ribbon) return;
+
+    try {
+        const savedCollapsed = localStorage.getItem(MACRO_RIBBON_COLLAPSE_KEY) === '1';
+        applyMacroPulseCollapseState(savedCollapsed);
+    } catch (e) { }
+
+    if (state.isDemoMode || !state.user) {
+        if (state.isDemoMode || (typeof window !== 'undefined' && !window.__INITIAL_AUTH__)) {
+            renderMacroPulseDemoHint();
+        }
+        return;
+    }
+
+    _ensureMacroPulseAutoRefresh();
+
+    if (!force && _macroPulseInFlight) {
+        return _macroPulseInFlight;
+    }
+
+    const badge = document.getElementById('macroRegimeBadge');
+    const itemsEl = document.getElementById('macroPulseItems');
+    const refreshBtn = document.getElementById('btnMacroPulseRefresh');
+    if (refreshBtn) refreshBtn.disabled = true;
+
+    const reqPromise = (async () => {
+        try {
+            const url = force ? '/api/market/macro-pulse?refresh=1' : '/api/market/macro-pulse';
+            const res = await fetch(url);
+            if (res.status === 401) {
+                renderMacroPulseDemoHint();
+                return;
+            }
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            if (!data || !data.success) {
+                throw new Error('Invalid macro pulse response');
+            }
+
+            const regime = data.regime || { label: 'Neutral', level: 'calm', vix: null };
+            const levelClass = regime.level === 'fear' ? 'regime-fear' : (regime.level === 'elevated' ? 'regime-elevated' : 'regime-calm');
+            if (badge) {
+                const vixSuffix = (regime.vix !== null && regime.vix !== undefined) ? ` (${Number(regime.vix).toFixed(2)})` : '';
+                badge.className = `macro-regime-badge ${levelClass}`;
+                badge.innerHTML = `<span class="macro-regime-dot"></span><span>Regime: ${escapeHtml(regime.label || 'Neutral')}${escapeHtml(vixSuffix)}</span>`;
+            }
+
+            if (itemsEl) {
+                const items = Array.isArray(data.items) ? data.items : [];
+                if (items.length === 0) {
+                    itemsEl.innerHTML = `<span class="macro-pulse-loading">Macro data unavailable</span>`;
+                } else {
+                    itemsEl.innerHTML = items.map(item => {
+                        const chg = (item.changePct !== null && item.changePct !== undefined && Number.isFinite(Number(item.changePct)))
+                            ? Number(item.changePct)
+                            : null;
+                        const invert = Boolean(item.invertColor) || item.symbol === '^VIX';
+                        let chgClass = 'flat';
+                        if (chg !== null) {
+                            const positiveGood = invert ? (chg <= 0) : (chg >= 0);
+                            chgClass = positiveGood ? 'up' : 'down';
+                        }
+                        const chgText = chg === null ? '--' : `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
+                        const priceText = formatMacroPrice(item.price, item.unit);
+                        const chgHint = invert && chg !== null
+                            ? (chg > 0 ? ' (rising volatility)' : ' (easing volatility)')
+                            : '';
+                        return `
+                            <div class="macro-pulse-chip" title="${escapeHtml((item.symbol || '') + chgHint)}">
+                                <span class="macro-chip-label">${escapeHtml(item.label || item.symbol || '')}</span>
+                                <span class="macro-chip-price mono">${escapeHtml(priceText)}</span>
+                                <span class="macro-chip-chg mono ${chgClass}">${escapeHtml(chgText)}</span>
+                            </div>
+                        `;
+                    }).join('');
+                }
+            }
+
+            if (refreshBtn && data.timestamp) {
+                try {
+                    const updatedStr = new Date(data.timestamp).toLocaleTimeString();
+                    refreshBtn.title = `Refresh Macro Pulse (updated ${updatedStr})`;
+                } catch (_e) { }
+            }
+
+            // Auto-retry once quickly if any symbol missed price or 1D % change
+            const hasMissing = Array.isArray(data.items) && data.items.some(it => it.price === null || it.price === undefined || it.changePct === null || it.changePct === undefined);
+            if (_macroPulseRetryTimer) {
+                clearTimeout(_macroPulseRetryTimer);
+                _macroPulseRetryTimer = null;
+            }
+            if ((data.complete === false || hasMissing) && !force) {
+                _macroPulseRetryTimer = setTimeout(() => {
+                    _macroPulseRetryTimer = null;
+                    if (!state.isDemoMode && state.user) {
+                        loadMacroPulseRibbon(true);
+                    }
+                }, 4000);
+            }
+        } catch (err) {
+            if (itemsEl && !itemsEl.querySelector('.macro-pulse-chip')) {
+                itemsEl.innerHTML = `<span class="macro-pulse-loading">Macro pulse temporarily unavailable — retrying...</span>`;
+            }
+            if (!_macroPulseRetryTimer && !force) {
+                _macroPulseRetryTimer = setTimeout(() => {
+                    _macroPulseRetryTimer = null;
+                    if (!state.isDemoMode && state.user) {
+                        loadMacroPulseRibbon(false);
+                    }
+                }, 5000);
+            }
+        } finally {
+            if (refreshBtn) refreshBtn.disabled = false;
+            _macroPulseInFlight = null;
+        }
+    })();
+
+    _macroPulseInFlight = reqPromise;
+    return reqPromise;
+}
+
+// =============================================================
+// U1: WATCHLIST BREADTH, FILTERING & SORTING
+// =============================================================
+
+function _wlToFiniteNum(val) {
+    if (val === null || val === undefined || val === '' || val === '--') return null;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : null;
+}
+
+function _getWatchlistStock(ticker) {
+    if (!state?.watchlistData || !ticker) return null;
+    if (state.watchlistData[ticker]) return state.watchlistData[ticker];
+    const norm = typeof normalizeTicker === 'function' ? normalizeTicker(ticker) : String(ticker).trim().toUpperCase();
+    return state.watchlistData[norm] || null;
+}
+
+function _syncWatchlistStateFromDom() {
+    if (typeof document === 'undefined') return;
+    if (state._wlSort === undefined) {
+        const sortEl = document.getElementById('watchlistSortSelect');
+        state._wlSort = sortEl?.value || 'custom';
+    }
+    if (state._wlSearch === undefined) {
+        const searchEl = document.getElementById('watchlistFilterSearch');
+        state._wlSearch = searchEl?.value || '';
+    }
+    if (state._wlFilter === undefined) {
+        state._wlFilter = 'all';
+    }
+}
+
+function _computeTrendReturnPct(stock) {
+    const ts = (stock?.timeseries && stock.timeseries.length > 1)
+        ? stock.timeseries
+        : (Array.isArray(stock?.sparkline) ? stock.sparkline : []);
+    if (ts.length < 2) return null;
+    const closes = ts.map(p => _wlToFiniteNum(p?.close)).filter(c => c !== null);
+    if (closes.length < 2 || closes[0] <= 0) return null;
+    return ((closes[closes.length - 1] - closes[0]) / closes[0]) * 100;
+}
+
+function getWatchlistMetrics(ticker, stock) {
+    const compName = getAssetCompanyName(ticker, stock);
+    if (!stock || stock.error) {
+        return {
+            loaded: false,
+            companyName: compName,
+            priceBase: null,
+            changePct: null,
+            trendPct: null,
+            conviction: null,
+            stance: 'neutral',
+            rsi: null,
+            cmf: null,
+            isBullish: false,
+            isNeutral: false,
+            isBearish: false,
+            isGainer: false,
+            hasCatalyst: false,
+            isOversold: false,
+        };
+    }
+
+    const profile = stock.profile || {};
+    const signals = stock.signals || {};
+    const ai = stock.aiAnalysis || {};
+    const indicators = signals.indicators || {};
+    const changePct = _wlToFiniteNum(profile.changePercent ?? stock.changePercent);
+    const sigScore = _wlToFiniteNum(signals.score);
+    const rawConv = _wlToFiniteNum(ai.convictionScore);
+    const conviction = rawConv !== null
+        ? rawConv
+        : (sigScore !== null ? Math.min(100, Math.max(0, 50 + sigScore * 5)) : 50);
+
+    const rawStance = String(ai.stanceColor || '').toLowerCase();
+    const stance = (rawStance === 'bullish' || rawStance === 'bearish' || rawStance === 'neutral')
+        ? rawStance
+        : (conviction >= 55 ? 'bullish' : (conviction <= 40 ? 'bearish' : 'neutral'));
+
+    const rawPrice = _wlToFiniteNum(profile.currentPrice ?? stock.price);
+    const instCurr = profile.currency || 'USD';
+    const baseCurr = (typeof getUserBaseCurrency === 'function') ? getUserBaseCurrency() : 'USD';
+    const priceBase = (rawPrice !== null && typeof convertPrice === 'function')
+        ? _wlToFiniteNum(convertPrice(rawPrice, instCurr, baseCurr))
+        : rawPrice;
+
+    const trendPct = _computeTrendReturnPct(stock);
+    const rsi = _wlToFiniteNum(indicators.RSI?.value ?? stock.RSI);
+    const cmf = _wlToFiniteNum(profile.cmf ?? indicators.CMF?.value);
+    const hasCatalyst = Boolean(detectWatchlistCatalyst(ticker, stock));
+
+    return {
+        loaded: true,
+        companyName: compName,
+        priceBase,
+        changePct,
+        trendPct,
+        conviction,
+        stance,
+        rsi,
+        cmf,
+        isBullish: stance === 'bullish',
+        isNeutral: stance === 'neutral',
+        isBearish: stance === 'bearish',
+        isGainer: changePct !== null && changePct > 0,
+        hasCatalyst,
+        isOversold: rsi !== null && rsi < 35,
+    };
+}
+
+function renderWatchlistBreadthStrip() {
+    const advDecEl = document.getElementById('wlBreadthAdvDec');
+    const avgConvEl = document.getElementById('wlBreadthAvgConv');
+    const topMoverEl = document.getElementById('wlBreadthTopMover');
+    const catalystsEl = document.getElementById('wlBreadthCatalysts');
+    if (!advDecEl && !avgConvEl && !topMoverEl && !catalystsEl) return;
+
+    const tickers = Array.isArray(state.watchlistTickers) ? state.watchlistTickers : [];
+    let advancers = 0;
+    let decliners = 0;
+    let convSum = 0;
+    let convCount = 0;
+    let catalystCount = 0;
+    let topMover = null;
+
+    tickers.forEach(tk => {
+        const m = getWatchlistMetrics(tk, _getWatchlistStock(tk));
+        if (!m.loaded) return;
+        if (m.changePct !== null) {
+            if (m.changePct > 0) advancers++;
+            else if (m.changePct < 0) decliners++;
+            if (!topMover || Math.abs(m.changePct) > Math.abs(topMover.changePct)) {
+                topMover = { ticker: tk, changePct: m.changePct };
+            }
+        }
+        if (m.conviction !== null) {
+            convSum += m.conviction;
+            convCount++;
+        }
+        if (m.hasCatalyst) catalystCount++;
+    });
+
+    if (advDecEl) {
+        advDecEl.innerHTML = `<span class="wl-adv">${advancers}</span> / <span class="wl-dec">${decliners}</span>`;
+    }
+    if (avgConvEl) {
+        avgConvEl.textContent = convCount > 0 ? `${Math.round(convSum / convCount)}%` : '--%';
+    }
+    if (topMoverEl) {
+        if (topMover) {
+            const sign = topMover.changePct >= 0 ? '+' : '';
+            topMoverEl.className = `wl-breadth-val mono ${topMover.changePct >= 0 ? 'wl-adv' : 'wl-dec'}`;
+            topMoverEl.textContent = `${topMover.ticker} (${sign}${topMover.changePct.toFixed(2)}%)`;
+        } else {
+            topMoverEl.className = 'wl-breadth-val mono';
+            topMoverEl.textContent = '--';
+        }
+    }
+    if (catalystsEl) {
+        catalystsEl.textContent = String(catalystCount);
+        catalystsEl.className = `wl-breadth-val mono ${catalystCount > 0 ? 'wl-cat-active' : ''}`;
+    }
+}
+
+function isWatchlistReorderLocked() {
+    _syncWatchlistStateFromDom();
+    const sortVal = state._wlSort || 'custom';
+    const filterVal = state._wlFilter || 'all';
+    const searchVal = (state._wlSearch || '').trim();
+    return sortVal !== 'custom' || filterVal !== 'all' || searchVal.length > 0;
+}
+
+function getFilteredSortedWatchlistTickers() {
+    _syncWatchlistStateFromDom();
+    const allTickers = Array.isArray(state.watchlistTickers) ? [...state.watchlistTickers] : [];
+    const search = (state._wlSearch || '').trim().toLowerCase();
+    const filter = state._wlFilter || 'all';
+    const sort = state._wlSort || 'custom';
+
+    const metricsMap = new Map();
+    allTickers.forEach(tk => {
+        metricsMap.set(tk, getWatchlistMetrics(tk, _getWatchlistStock(tk)));
+    });
+
+    const filtered = allTickers.filter(tk => {
+        const m = metricsMap.get(tk);
+        if (search) {
+            const matchTicker = tk.toLowerCase().includes(search);
+            const matchName = String(m.companyName || '').toLowerCase().includes(search);
+            if (!matchTicker && !matchName) return false;
+        }
+        if (filter === 'bullish') return m.loaded && m.isBullish;
+        if (filter === 'neutral') return m.loaded && m.isNeutral;
+        if (filter === 'bearish') return m.loaded && m.isBearish;
+        if (filter === 'gainers') return m.loaded && m.isGainer;
+        if (filter === 'catalyst') return m.loaded && m.hasCatalyst;
+        if (filter === 'oversold') return m.loaded && m.isOversold;
+        return true;
+    });
+
+    if (sort === 'custom') return filtered;
+
+    const getSortVal = (tk, field) => {
+        const m = metricsMap.get(tk);
+        if (!m || !m.loaded) return null;
+        if (field === 'conviction') return m.conviction;
+        if (field === 'change') return m.changePct;
+        if (field === 'trend') return m.trendPct;
+        if (field === 'price') return m.priceBase;
+        if (field === 'rsi') return m.rsi;
+        if (field === 'cmf') return m.cmf;
+        return tk;
+    };
+
+    const tieBreak = (a, b, primaryField) => {
+        const ma = metricsMap.get(a);
+        const mb = metricsMap.get(b);
+        if (primaryField !== 'conviction') {
+            const ca = ma?.loaded && ma.conviction !== null ? ma.conviction : -Infinity;
+            const cb = mb?.loaded && mb.conviction !== null ? mb.conviction : -Infinity;
+            if (cb !== ca) return cb - ca;
+        }
+        if (primaryField !== 'change') {
+            const da = ma?.loaded && ma.changePct !== null ? ma.changePct : -Infinity;
+            const db = mb?.loaded && mb.changePct !== null ? mb.changePct : -Infinity;
+            if (db !== da) return db - da;
+        }
+        return a.localeCompare(b);
+    };
+
+    const numCmp = (a, b, field, desc = false) => {
+        const va = getSortVal(a, field);
+        const vb = getSortVal(b, field);
+        if (va === null && vb === null) return a.localeCompare(b);
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        const diff = desc ? (vb - va) : (va - vb);
+        if (diff !== 0) return diff;
+        return tieBreak(a, b, field);
+    };
+
+    filtered.sort((a, b) => {
+        switch (sort) {
+            case 'conviction_desc': return numCmp(a, b, 'conviction', true);
+            case 'conviction_asc': return numCmp(a, b, 'conviction', false);
+            case 'change_desc': return numCmp(a, b, 'change', true);
+            case 'change_asc': return numCmp(a, b, 'change', false);
+            case 'trend_desc': return numCmp(a, b, 'trend', true);
+            case 'trend_asc': return numCmp(a, b, 'trend', false);
+            case 'price_desc': return numCmp(a, b, 'price', true);
+            case 'price_asc': return numCmp(a, b, 'price', false);
+            case 'rsi_asc': return numCmp(a, b, 'rsi', false);
+            case 'rsi_desc': return numCmp(a, b, 'rsi', true);
+            case 'cmf_desc': return numCmp(a, b, 'cmf', true);
+            case 'cmf_asc': return numCmp(a, b, 'cmf', false);
+            case 'ticker_desc': return b.localeCompare(a);
+            case 'ticker_asc': return a.localeCompare(b);
+            default: return 0;
+        }
+    });
+
+    return filtered;
+}
+
+function updateWatchlistSortIndicators() {
+    const sort = state._wlSort || 'custom';
+    document.querySelectorAll('.wl-sortable-th').forEach(th => {
+        const col = th.dataset.sortCol;
+        const ind = th.querySelector('.wl-sort-indicator');
+        th.classList.remove('sorted-asc', 'sorted-desc');
+        if (!ind) return;
+        ind.textContent = '';
+        if (sort === `${col}_asc`) {
+            th.classList.add('sorted-asc');
+            ind.textContent = '▲';
+        } else if (sort === `${col}_desc`) {
+            th.classList.add('sorted-desc');
+            ind.textContent = '▼';
+        }
+    });
+}
+
+function syncWatchlistFilterControls() {
+    _syncWatchlistStateFromDom();
+    const filter = state._wlFilter || 'all';
+    const sort = state._wlSort || 'custom';
+    const search = (state._wlSearch || '').trim().toLowerCase();
+
+    const counts = {
+        all: 0,
+        bullish: 0,
+        neutral: 0,
+        bearish: 0,
+        gainers: 0,
+        catalyst: 0,
+        oversold: 0,
+    };
+
+    const tickers = Array.isArray(state.watchlistTickers) ? state.watchlistTickers : [];
+    tickers.forEach(tk => {
+        const m = getWatchlistMetrics(tk, _getWatchlistStock(tk));
+        if (search) {
+            const matchTicker = tk.toLowerCase().includes(search);
+            const matchName = String(m.companyName || '').toLowerCase().includes(search);
+            if (!matchTicker && !matchName) return;
+        }
+        counts.all++;
+        if (!m.loaded) return;
+        if (m.isBullish) counts.bullish++;
+        if (m.isNeutral) counts.neutral++;
+        if (m.isBearish) counts.bearish++;
+        if (m.isGainer) counts.gainers++;
+        if (m.hasCatalyst) counts.catalyst++;
+        if (m.isOversold) counts.oversold++;
+    });
+
+    document.querySelectorAll('.wl-filter-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.wlFilter === filter);
+    });
+    document.querySelectorAll('[data-wl-count]').forEach(el => {
+        const key = el.dataset.wlCount;
+        if (key in counts) {
+            el.textContent = ` (${counts[key]})`;
+        }
+    });
+
+    const sortSelect = document.getElementById('watchlistSortSelect');
+    if (sortSelect && Array.from(sortSelect.options).some(o => o.value === sort)) {
+        sortSelect.value = sort;
+    }
+    const hint = document.getElementById('watchlistReorderHint');
+    if (hint) {
+        hint.style.display = isWatchlistReorderLocked() ? 'inline-flex' : 'none';
+    }
+    updateWatchlistSortIndicators();
+}
+
+function setWatchlistFilter(filterKey) {
+    state._wlFilter = filterKey || 'all';
+    renderWatchlist();
+}
+
+function setWatchlistSort(sortKey) {
+    state._wlSort = sortKey || 'custom';
+    renderWatchlist();
+}
+
+function setWatchlistSortColumn(colKey) {
+    const cur = state._wlSort || 'custom';
+    const defaultsDesc = new Set(['conviction', 'change', 'cmf', 'price', 'trend']);
+    if (cur === `${colKey}_desc`) {
+        state._wlSort = `${colKey}_asc`;
+    } else if (cur === `${colKey}_asc`) {
+        state._wlSort = `${colKey}_desc`;
+    } else {
+        state._wlSort = defaultsDesc.has(colKey) ? `${colKey}_desc` : `${colKey}_asc`;
+    }
+    renderWatchlist();
+}
+
+function handleWatchlistSearch(query) {
+    state._wlSearch = String(query || '');
+    renderWatchlist();
+}
+
+function clearWatchlistFilters() {
+    state._wlSearch = '';
+    state._wlFilter = 'all';
+    state._wlSort = 'custom';
+    const input = document.getElementById('watchlistFilterSearch');
+    if (input) input.value = '';
+    renderWatchlist();
+}
+
 function renderWatchlist() {
     try {
         if (!state.watchlistTickers) state.watchlistTickers = [];
@@ -356,6 +924,8 @@ function renderWatchlist() {
         if (countBadge) countBadge.textContent = `${state.watchlistTickers.length} Stocks`;
         populateAlertTickerOptions();
         renderBacktestWatchlistPills();
+        renderWatchlistBreadthStrip();
+        syncWatchlistFilterControls();
 
         // Ensure toggle buttons state matches active mode
         const btnCards = document.getElementById('btnWatchlistViewCards');
@@ -365,14 +935,16 @@ function renderWatchlist() {
             btnTable.classList.toggle('active', state.watchlistViewMode === 'table');
         }
 
+        const displayTickers = getFilteredSortedWatchlistTickers();
+
         if (state.watchlistViewMode === 'table') {
             if (cardsGrid) cardsGrid.style.display = 'none';
             if (tableWrapper) tableWrapper.style.display = 'block';
-            renderWatchlistTable();
+            renderWatchlistTable(displayTickers);
         } else {
             if (tableWrapper) tableWrapper.style.display = 'none';
             if (cardsGrid) cardsGrid.style.display = 'grid';
-            renderWatchlistCards();
+            renderWatchlistCards(displayTickers);
         }
     } catch (err) {
         console.error('[renderWatchlist] Unexpected error:', err);
@@ -614,7 +1186,7 @@ function detectWatchlistCatalyst(ticker, stock) {
     return null;
 }
 
-function renderWatchlistCards() {
+function renderWatchlistCards(tickersToRender = null) {
     const grid = document.getElementById('watchlistCardsGrid');
     if (!grid) return;
 
@@ -629,20 +1201,37 @@ function renderWatchlistCards() {
         return;
     }
 
-    state.watchlistTickers.forEach(ticker => {
+    const list = Array.isArray(tickersToRender) ? tickersToRender : state.watchlistTickers;
+    if (list.length === 0) {
+        grid.innerHTML = `
+            <div class="glass-card" style="grid-column: 1 / -1; padding: 36px; text-align: center; color: var(--text-muted);">
+                <div style="font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">No tracked assets match your current search or filter</div>
+                <button type="button" class="btn-watchlist-reset" style="margin: 8px auto 0 auto;" onclick="clearWatchlistFilters()">
+                    <span>Clear Filters &amp; Show All</span>
+                </button>
+            </div>
+        `;
+        return;
+    }
+
+    const reorderLocked = isWatchlistReorderLocked();
+
+    list.forEach(ticker => {
         const stock = state.watchlistData[ticker];
         const card = document.createElement('div');
         card.className = 'watchlist-card';
-        setupCardDragAndDrop(card, ticker);
+        if (reorderLocked) card.classList.add('drag-disabled');
+        setupCardDragAndDrop(card, ticker, reorderLocked);
+        const dragTitle = reorderLocked ? 'Reset sort & filters to drag-reorder' : 'Drag to reorder';
+        const safeTicker = escapeHtml(ticker);
 
         if (!stock) {
             const compName = escapeHtml(getAssetCompanyName(ticker, null));
-            const safeTicker = escapeHtml(ticker);
             card.innerHTML = `
                 <div class="watchlist-card-header">
                     <div class="watchlist-card-title-col">
                         <div style="display: flex; align-items: center; gap: 6px;">
-                            <div class="card-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
+                            <div class="card-drag-handle${reorderLocked ? ' is-locked' : ''}" title="${dragTitle}" aria-label="${dragTitle}">
                                 <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                             </div>
                             <span class="watchlist-card-symbol">${safeTicker}</span>
@@ -671,10 +1260,10 @@ function renderWatchlistCards() {
                 <div class="watchlist-card-header">
                     <div class="watchlist-card-title-col">
                         <div style="display: flex; align-items: center; gap: 6px;">
-                            <div class="card-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
+                            <div class="card-drag-handle${reorderLocked ? ' is-locked' : ''}" title="${dragTitle}" aria-label="${dragTitle}">
                                 <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                             </div>
-                            <span class="watchlist-card-symbol">${ticker}</span>
+                            <span class="watchlist-card-symbol">${safeTicker}</span>
                         </div>
                         <div class="watchlist-card-name" style="color: var(--accent-red);">Data Unavailable</div>
                     </div>
@@ -683,9 +1272,9 @@ function renderWatchlistCards() {
                     </div>
                 </div>
                 <div style="font-size: 0.8rem; color: var(--text-muted); padding: 16px 0;">
-                    ${stock.error || 'Unable to download market data for this symbol.'}
+                    ${escapeHtml(stock.error || 'Unable to download market data for this symbol.')}
                 </div>
-                <button type="button" class="btn-deep-dive" onclick="openStockDeepDive('${ticker}')">
+                <button type="button" class="btn-deep-dive" onclick="openStockDeepDive('${safeTicker}')">
                     <span>Try Deep-Dive</span>
                 </button>
             `;
@@ -693,16 +1282,17 @@ function renderWatchlistCards() {
             return;
         }
 
+        const m = getWatchlistMetrics(ticker, stock);
         const profile = stock.profile || {};
         const signals = stock.signals || {};
         const ai = stock.aiAnalysis || {};
         const indicators = signals.indicators || {};
         const timeseries = (stock.timeseries && stock.timeseries.length > 0) ? stock.timeseries : (stock.sparkline || []);
-        const changePercent = profile.changePercent || 0;
+        const changePercent = m.changePct ?? 0;
         const isBullish = changePercent >= 0;
-        const conviction = ai.convictionScore || (signals.score !== undefined ? Math.min(100, Math.max(0, 50 + signals.score * 5)) : 50);
+        const conviction = m.conviction ?? 50;
         const bias = ai.directionalBias || signals.overall || 'Neutral';
-        const stanceColor = ai.stanceColor || (conviction >= 55 ? 'bullish' : (conviction <= 40 ? 'bearish' : 'neutral'));
+        const stanceColor = m.stance;
         const instCurr = profile.currency || 'USD';
         const baseCurr = getUserBaseCurrency();
         const isDiffCurr = instCurr.toUpperCase() !== baseCurr.toUpperCase();
@@ -727,10 +1317,10 @@ function renderWatchlistCards() {
             <div class="watchlist-card-header">
                 <div class="watchlist-card-title-col">
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <div class="card-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
+                        <div class="card-drag-handle${reorderLocked ? ' is-locked' : ''}" title="${dragTitle}" aria-label="${dragTitle}">
                             <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                         </div>
-                        <span class="watchlist-card-symbol">${ticker}</span>
+                        <span class="watchlist-card-symbol">${safeTicker}</span>
                         ${catalyst ? `
                         <div class="catalyst-indicator-wrapper" onmouseenter="positionCatalystPopover(this)" onclick="handleScannerCatalystClick('${ticker}', event)" title="View Catalyst News">
                             <span class="catalyst-dot-pulse" aria-label="Market Catalyst Active"></span>
@@ -873,7 +1463,7 @@ function formatTableSynthesis(ai, stock) {
     `;
 }
 
-function renderWatchlistTable() {
+function renderWatchlistTable(tickersToRender = null) {
     const tbody = document.getElementById('watchlistTableBody');
     if (!tbody) return;
 
@@ -890,34 +1480,54 @@ function renderWatchlistTable() {
         return;
     }
 
-    state.watchlistTickers.forEach(ticker => {
+    const list = Array.isArray(tickersToRender) ? tickersToRender : state.watchlistTickers;
+    if (list.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="11" style="text-align: center; padding: 36px; color: var(--text-muted);">
+                    <div style="font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">No tracked assets match your current search or filter</div>
+                    <button type="button" class="btn-watchlist-reset" style="margin: 8px auto 0 auto;" onclick="clearWatchlistFilters()">
+                        <span>Clear Filters &amp; Show All</span>
+                    </button>
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    const reorderLocked = isWatchlistReorderLocked();
+    const dragTitle = reorderLocked ? 'Reset sort & filters to drag-reorder' : 'Drag to reorder';
+
+    list.forEach(ticker => {
         const stock = state.watchlistData[ticker];
         const tr = document.createElement('tr');
         tr.className = 'watchlist-table-row';
-        setupTableRowDragAndDrop(tr, ticker);
+        if (reorderLocked) tr.classList.add('drag-disabled');
+        setupTableRowDragAndDrop(tr, ticker, reorderLocked);
+        const safeTicker = escapeHtml(ticker);
 
         if (!stock || stock.error) {
             tr.innerHTML = `
                 <td class="col-sticky-drag" style="width: 32px; padding: 12px 4px 12px 12px; text-align: center;">
-                    <div class="table-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
+                    <div class="table-drag-handle${reorderLocked ? ' is-locked' : ''}" title="${dragTitle}" aria-label="${dragTitle}">
                         <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                     </div>
                 </td>
                 <td class="col-sticky-asset">
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <span class="watchlist-table-ticker">${ticker}</span>
+                        <span class="watchlist-table-ticker">${safeTicker}</span>
                         <span style="font-size: 0.8rem; color: var(--accent-red);">Data Unavailable</span>
                     </div>
                 </td>
                 <td colspan="8" style="font-size: 0.8rem; color: var(--text-muted);">
-                    ${stock?.error || 'Unable to download market data for this symbol.'}
+                    ${escapeHtml(stock?.error || 'Unable to download market data for this symbol.')}
                 </td>
                 <td style="text-align: center;">
                     <div style="display: flex; align-items: center; justify-content: center; gap: 6px;">
-                        <button type="button" class="btn-table-action" onclick="openStockDeepDive('${ticker}')" title="Try Deep Dive">
+                        <button type="button" class="btn-table-action" onclick="openStockDeepDive('${safeTicker}')" title="Try Deep Dive">
                             <i data-lucide="arrow-right" style="width: 13px; height: 13px;"></i>
                         </button>
-                        <button type="button" class="btn-table-remove" onclick="removeWatchlistTicker('${ticker}')" title="Remove ${ticker}" aria-label="Remove ${ticker}">
+                        <button type="button" class="btn-table-remove" onclick="removeWatchlistTicker('${safeTicker}')" title="Remove ${safeTicker}" aria-label="Remove ${safeTicker}">
                             <i data-lucide="x" style="width: 14px; height: 14px;"></i>
                         </button>
                     </div>
@@ -927,16 +1537,17 @@ function renderWatchlistTable() {
             return;
         }
 
+        const m = getWatchlistMetrics(ticker, stock);
         const profile = stock.profile || {};
         const signals = stock.signals || {};
         const ai = stock.aiAnalysis || {};
         const indicators = signals.indicators || {};
         const timeseries = (stock.timeseries && stock.timeseries.length > 0) ? stock.timeseries : (stock.sparkline || []);
-        const changePercent = profile.changePercent || 0;
+        const changePercent = m.changePct ?? 0;
         const isBullish = changePercent >= 0;
-        const conviction = ai.convictionScore || (signals.score !== undefined ? Math.min(100, Math.max(0, 50 + signals.score * 5)) : 50);
+        const conviction = m.conviction ?? 50;
         const bias = ai.directionalBias || signals.overall || 'Neutral';
-        const stanceColor = ai.stanceColor || (conviction >= 55 ? 'bullish' : (conviction <= 40 ? 'bearish' : 'neutral'));
+        const stanceColor = m.stance;
         const instCurr = profile.currency || 'USD';
         const baseCurr = getUserBaseCurrency();
         const isDiffCurr = instCurr.toUpperCase() !== baseCurr.toUpperCase();
@@ -951,17 +1562,18 @@ function renderWatchlistTable() {
         const catalyst = detectWatchlistCatalyst(ticker, stock);
 
         const compName = getAssetCompanyName(ticker, stock);
+        const safeCompName = escapeHtml(compName);
         tr.innerHTML = `
             <td class="col-sticky-drag" style="width: 32px; padding: 12px 4px 12px 12px; text-align: center;">
-                <div class="table-drag-handle" title="Drag to reorder" aria-label="Drag to reorder">
+                <div class="table-drag-handle${reorderLocked ? ' is-locked' : ''}" title="${dragTitle}" aria-label="${dragTitle}">
                     <i data-lucide="grip-vertical" style="width: 14px; height: 14px;"></i>
                 </div>
             </td>
             <td class="col-sticky-asset">
                 <div style="display: flex; flex-direction: column; gap: 1px; min-width: 0;">
-                    <span class="watchlist-table-ticker">${ticker}</span>
-                    <span class="watchlist-table-name" title="${compName}">${compName}</span>
-                    <span class="watchlist-table-sector">${profile.sector || 'Equities'}</span>
+                    <span class="watchlist-table-ticker">${safeTicker}</span>
+                    <span class="watchlist-table-name" title="${safeCompName}">${safeCompName}</span>
+                    <span class="watchlist-table-sector">${escapeHtml(profile.sector || 'Equities')}</span>
                 </div>
             </td>
             <td style="text-align: right;">
@@ -1046,9 +1658,13 @@ let watchlistDragState = {
     draggedType: null
 };
 
-function setupCardDragAndDrop(card, ticker) {
-    card.setAttribute('draggable', 'true');
+function setupCardDragAndDrop(card, ticker, disabled = false) {
     card.dataset.ticker = ticker;
+    if (disabled) {
+        card.setAttribute('draggable', 'false');
+        return;
+    }
+    card.setAttribute('draggable', 'true');
 
     card.addEventListener('dragstart', (e) => {
         watchlistDragState.draggedTicker = ticker;
@@ -1099,9 +1715,13 @@ function setupCardDragAndDrop(card, ticker) {
     });
 }
 
-function setupTableRowDragAndDrop(row, ticker) {
-    row.setAttribute('draggable', 'true');
+function setupTableRowDragAndDrop(row, ticker, disabled = false) {
     row.dataset.ticker = ticker;
+    if (disabled) {
+        row.setAttribute('draggable', 'false');
+        return;
+    }
+    row.setAttribute('draggable', 'true');
 
     row.addEventListener('dragstart', (e) => {
         watchlistDragState.draggedTicker = ticker;
@@ -1457,5 +2077,12 @@ if (typeof window !== 'undefined') {
     window.closeImportExportModal = closeImportExportModal;
     window.handleExportData = handleExportData;
     window.handleImportData = handleImportData;
+    window.setWatchlistFilter = setWatchlistFilter;
+    window.setWatchlistSort = setWatchlistSort;
+    window.setWatchlistSortColumn = setWatchlistSortColumn;
+    window.handleWatchlistSearch = handleWatchlistSearch;
+    window.clearWatchlistFilters = clearWatchlistFilters;
+    window.loadMacroPulseRibbon = loadMacroPulseRibbon;
+    window.toggleMacroPulseRibbon = toggleMacroPulseRibbon;
 }
 

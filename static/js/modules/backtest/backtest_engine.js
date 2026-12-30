@@ -20,8 +20,8 @@ function ensureApexChartsLoaded() {
             return;
         }
         const script = document.createElement('script');
-        script.src = 'https://cdn.jsdelivr.net/npm/apexcharts@8.9.1/dist/apexcharts.min.js';
-        script.integrity = 'sha384-NMzs+HvEnYQxcfWzTfKMJdncu8Hl66AUsbR9Lj+7oRso0Li/Aa5I4OpzHMyesaue';
+        script.src = 'https://cdn.jsdelivr.net/npm/apexcharts@8.10.2/dist/apexcharts.min.js';
+        script.integrity = 'sha384-mp9eyDKes5DLPKVHJH19q2dLBz04F6s92W+NqH1HNtvMrWaCg4+wkn5VBp0ShP/L';
         script.crossOrigin = 'anonymous';
         script.async = true;
         script.onload = () => resolve();
@@ -48,6 +48,7 @@ function getChartThemeDefaults() {
 // Request sequence tracking for backtest studio to eliminate race conditions
 let _backtestCurrentRequestId = 0;
 let _backtestWorkerRequestId = 0;
+let _compareAllWorkerRequestId = 0;
 let _isBacktestLoading = false;
 let _hideBacktestTimer = null;
 let _lastRenderedBacktestTicker = null;
@@ -232,11 +233,19 @@ function clearBacktestStudioViews(ticker = '', emptyMessage = null) {
         setText('btProfitFactor', '--');
         setText('btMaxDrawdown', 'Max Drawdown: --');
         setText('btSharpeVal', '--');
-        setText('btSortinoVal', 'Sortino Ratio: --');
+        setText('btSharpeSub', 'Risk-Adjusted Return');
+        setText('btSortinoVal', '--');
+        setText('btCalmarVal', '--');
+        setText('btProfitFactorVal', '--');
+        setText('btExpectancyVal', '--');
 
         const tbody = document.getElementById('btBenchmarkMatrixBody');
         if (tbody) {
             tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 0.82rem;">${safeMsg}</td></tr>`;
+        }
+        const lbBody = document.getElementById('btStrategyMatrixBody');
+        if (lbBody) {
+            lbBody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 0.82rem;">${safeMsg}</td></tr>`;
         }
     } else {
         if (eqContainer) eqContainer.innerHTML = '';
@@ -955,10 +964,26 @@ async function recalculateCurrentBacktest(expectedReqId = null) {
     setText('btHoldingStatus', positionText);
     setText('btWinRateVal', `${(bt.winRatePct || 0).toFixed(1)}%`);
     setText('btTradesCount', `${bt.totalTrades || 0} Closed Trades (${bt.winningTrades || 0} Wins / ${bt.losingTrades || 0} Losses)`);
-    setText('btProfitFactor', `${(bt.profitFactor || 1).toFixed(2)}x`);
-    setText('btMaxDrawdown', `Max Drawdown: -${(bt.maxDrawdownPct || 0).toFixed(2)}%`);
-    setText('btSharpeVal', bt.sharpeRatio.toFixed(2));
-    setText('btSortinoVal', `Sortino Ratio: ${bt.sortinoRatio.toFixed(2)}`);
+    const safeFinite = (v, fallback = 0) => (typeof v === 'number' && Number.isFinite(v)) ? v : fallback;
+    const pfVal = safeFinite(bt.profitFactor, 0);
+    const sharpeVal = safeFinite(bt.sharpeRatio, 0);
+    const sortinoVal = safeFinite(bt.sortinoRatio, 0);
+    const calmarVal = safeFinite(bt.calmarRatio, 0);
+    const expectancyVal = safeFinite(bt.expectancy, 0);
+
+    setText('btProfitFactor', `${pfVal.toFixed(2)}x`);
+    setText('btMaxDrawdown', `Max Drawdown: -${safeFinite(bt.maxDrawdownPct, 0).toFixed(2)}%`);
+    setText('btSharpeVal', sharpeVal.toFixed(2));
+    setText('btSharpeSub', `Annualized Sharpe (${bt.totalBars || 0} bars)`);
+    setText('btSortinoVal', sortinoVal.toFixed(2));
+    setText('btCalmarVal', calmarVal.toFixed(2));
+    setText('btProfitFactorVal', `${pfVal.toFixed(2)}x`);
+    const expFormatted = formatPrice(Math.abs(expectancyVal), instCurr, baseCurr);
+    const expEl = document.getElementById('btExpectancyVal');
+    if (expEl) {
+        expEl.textContent = `${expectancyVal >= 0 ? '+' : '-'}${expFormatted}`;
+        expEl.style.color = expectancyVal > 0 ? 'var(--accent-green)' : (expectancyVal < 0 ? 'var(--accent-red)' : 'var(--text-primary)');
+    }
 
 
     // 4. Render Dual-Pane Charts with In-Place Updates & Buy/Sell Annotations
@@ -968,7 +993,7 @@ async function recalculateCurrentBacktest(expectedReqId = null) {
         // Runs in parallel with chart renders — no extra latency when renders take longer.
         await Promise.all([
             renderEquityChart(bt.equityCurve, bt.trades),
-            renderDrawdownChart(bt.equityCurve, bt.trades),
+            renderDrawdownChart(bt.equityCurve, bt.trades, bt.drawdownCurve),
             _isBacktestLoading ? new Promise(resolve => setTimeout(resolve, 300)) : Promise.resolve()
         ]);
 
@@ -1042,6 +1067,7 @@ function calculateClientBacktest(rawTimeseries, strategy, options = {}) {
     const trades = [];
     const closedTrades = [];
     const equityCurve = [];
+    const drawdownCurve = [];
     const initialPrice = timeseries[0].close || 1;
     let peakEquity = capital;
     let maxDrawdown = 0;
@@ -1518,12 +1544,17 @@ function calculateClientBacktest(rawTimeseries, strategy, options = {}) {
             drawdownPct: dd,
             inMarket: position !== 0
         });
+        drawdownCurve.push({
+            time: date,
+            timestamp: ts,
+            pct: dd > 0 ? -Math.round(dd * 100) / 100 : 0
+        });
     });
 
     const finalEquity = equityCurve.length > 0 ? equityCurve[equityCurve.length - 1].strategyEquity : capital;
     const finalBuyHold = equityCurve.length > 0 ? equityCurve[equityCurve.length - 1].buyHoldEquity : capital;
-    const stratReturn = ((finalEquity - initialCapital) / initialCapital) * 100;
-    const bhReturn = ((finalBuyHold - initialCapital) / initialCapital) * 100;
+    const stratReturn = initialCapital > 0 ? ((finalEquity - initialCapital) / initialCapital) * 100 : 0;
+    const bhReturn = initialCapital > 0 ? ((finalBuyHold - initialCapital) / initialCapital) * 100 : 0;
 
     const winningTrades = closedTrades.filter(t => (t.pnl || 0) > 0);
     const losingTrades = closedTrades.filter(t => (t.pnl || 0) <= 0);
@@ -1531,14 +1562,20 @@ function calculateClientBacktest(rawTimeseries, strategy, options = {}) {
 
     const grossProfit = winningTrades.reduce((acc, t) => acc + (t.pnl || 0), 0);
     const grossLoss = Math.abs(losingTrades.reduce((acc, t) => acc + (t.pnl || 0), 0));
-    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99 : 1.0);
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99 : 0);
 
-    // Calculate Sharpe and Sortino Ratios from daily equity returns
+    const winProb = closedTrades.length > 0 ? winningTrades.length / closedTrades.length : 0;
+    const avgWin = winningTrades.length > 0 ? grossProfit / winningTrades.length : 0;
+    const avgLoss = losingTrades.length > 0 ? grossLoss / losingTrades.length : 0;
+    const expectancy = closedTrades.length > 0 ? (winProb * avgWin - (1 - winProb) * avgLoss) : 0;
+
+    // Calculate Sharpe, Sortino & Calmar Ratios from daily equity returns
     let dailyReturns = [];
     for (let i = 1; i < equityCurve.length; i++) {
         const prev = equityCurve[i - 1].strategyEquity || 1;
         const curr = equityCurve[i].strategyEquity || 1;
-        dailyReturns.push((curr - prev) / prev);
+        const r = prev > 0 ? (curr - prev) / prev : 0;
+        if (Number.isFinite(r)) dailyReturns.push(r);
     }
     let meanReturn = dailyReturns.length > 0 ? dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length : 0;
     let variance = dailyReturns.length > 1 ? dailyReturns.reduce((a, b) => a + Math.pow(b - meanReturn, 2), 0) / (dailyReturns.length - 1) : 0;
@@ -1551,27 +1588,40 @@ function calculateClientBacktest(rawTimeseries, strategy, options = {}) {
     const sharpeRatio = stdDev > 0 ? (meanReturn / stdDev) * annualFactor : 0;
     const sortinoRatio = downsideStdDev > 0 ? (meanReturn / downsideStdDev) * annualFactor : (sharpeRatio > 0 ? 99 : 0);
 
+    const effectiveBars = Math.max(1, equityCurve.length - 1);
+    const annualizedReturnPct = (effectiveBars >= 20 && initialCapital > 0 && finalEquity > 0)
+        ? (Math.pow(finalEquity / initialCapital, 252 / effectiveBars) - 1) * 100
+        : stratReturn;
+    const calmarRatio = maxDrawdown > 0.0001
+        ? annualizedReturnPct / maxDrawdown
+        : (annualizedReturnPct > 0 ? 99 : 0);
+
+    const safeMetric = (v) => Number.isFinite(v) ? v : 0;
+
     const result = {
         strategy: strategy,
         totalBars: timeseries.length,
         initialCapital: initialCapital,
         finalEquity: finalEquity,
-        strategyReturnPct: stratReturn,
-        buyHoldReturnPct: bhReturn,
-        alpha: stratReturn - bhReturn,
-        maxDrawdownPct: maxDrawdown,
-        sharpeRatio: isNaN(sharpeRatio) ? 0 : sharpeRatio,
-        sortinoRatio: isNaN(sortinoRatio) ? 0 : sortinoRatio,
+        strategyReturnPct: safeMetric(stratReturn),
+        buyHoldReturnPct: safeMetric(bhReturn),
+        alpha: safeMetric(stratReturn - bhReturn),
+        maxDrawdownPct: safeMetric(maxDrawdown),
+        sharpeRatio: safeMetric(sharpeRatio),
+        sortinoRatio: safeMetric(sortinoRatio),
+        calmarRatio: safeMetric(calmarRatio),
+        expectancy: safeMetric(expectancy),
         totalTrades: closedTrades.length,
         winningTrades: winningTrades.length,
         losingTrades: losingTrades.length,
-        winRatePct: winRate,
-        profitFactor: profitFactor,
+        winRatePct: safeMetric(winRate),
+        profitFactor: safeMetric(profitFactor),
         isCurrentlyHolding: position !== 0,
         holdingSide: position > 0 ? 'LONG' : (position < 0 ? 'SHORT' : 'CASH'),
         trades: trades,
         closedTrades: closedTrades,
-        equityCurve: equityCurve
+        equityCurve: equityCurve,
+        drawdownCurve: drawdownCurve
     };
 
     if (_backtestCache.size >= MAX_BACKTEST_CACHE_SIZE) {
@@ -1878,9 +1928,9 @@ async function renderEquityChart(equityCurve, trades = []) {
 }
 
 /**
- * Render Lower Chart: Performance Relative to Initial Investment (% Net Return vs Starting Capital)
+ * Render Lower Chart: % Net Return vs Initial Investment OR Underwater Drawdown %
  */
-async function renderDrawdownChart(equityCurve, trades = []) {
+async function renderDrawdownChart(equityCurve, trades = [], drawdownCurve = null) {
     if (!equityCurve || equityCurve.length === 0) return;
 
     await ensureApexChartsLoaded();
@@ -1890,6 +1940,146 @@ async function renderDrawdownChart(equityCurve, trades = []) {
 
     const themeOpts = getChartThemeDefaults();
     const initialCapital = Number(state.backtestCapital || equityCurve[0]?.strategyEquity || 10000);
+    const chartMode = state.backtestLowerChartMode === 'drawdown' ? 'drawdown' : 'return';
+
+    const titleEl = document.getElementById('btLowerChartTitle');
+    const legendEl = document.getElementById('btLowerChartLegend');
+    const btnRet = document.getElementById('btLowerModeReturn');
+    const btnDd = document.getElementById('btLowerModeDrawdown');
+    if (btnRet) btnRet.classList.toggle('active', chartMode === 'return');
+    if (btnDd) btnDd.classList.toggle('active', chartMode === 'drawdown');
+
+    if (chartMode === 'drawdown') {
+        const ddSource = Array.isArray(drawdownCurve) && drawdownCurve.length > 0
+            ? drawdownCurve
+            : equityCurve.map(p => ({
+                time: p.date,
+                timestamp: p.timestamp,
+                pct: (typeof p.drawdownPct === 'number' && Number.isFinite(p.drawdownPct))
+                    ? (p.drawdownPct > 0 ? -Math.round(p.drawdownPct * 100) / 100 : 0)
+                    : 0
+            }));
+
+        const ddSeries = ddSource.map(p => ({
+            x: p.timestamp || new Date(p.time || p.date).getTime(),
+            y: (typeof p.pct === 'number' && Number.isFinite(p.pct)) ? p.pct : 0
+        }));
+
+        if (titleEl) titleEl.textContent = 'Underwater Drawdown (% Below Running Peak Equity)';
+        const retIcon = document.getElementById('btReturnTitleIcon');
+        if (retIcon) retIcon.style.color = '#ef4444';
+        if (legendEl) {
+            legendEl.innerHTML = `
+                <span class="legend-item"><span class="indicator-dot" style="background: #ef4444;"></span> Drawdown from Peak (%)</span>
+                <span class="legend-item"><span class="indicator-dot" style="background: #94a3b8; border: 1px dashed #64748b;"></span> Equity High (0.0%)</span>
+            `;
+        }
+
+        const minDd = ddSeries.length > 0 ? Math.min(0, ...ddSeries.map(p => p.y)) : 0;
+        const yMinDd = Math.floor(Math.min(-2, minDd * 1.15));
+        const minTsDd = ddSeries.length > 0 ? ddSeries[0].x : undefined;
+        const maxTsDd = ddSeries.length > 0 ? ddSeries[ddSeries.length - 1].x : undefined;
+        const hasSpanDd = typeof minTsDd === 'number' && typeof maxTsDd === 'number' && maxTsDd > minTsDd;
+
+        if (state.charts.drawdown) {
+            try { state.charts.drawdown.destroy(); } catch (e) { console.warn(e); }
+            state.charts.drawdown = null;
+        }
+        container.innerHTML = '';
+
+        const ddOptions = {
+            series: [{ name: 'Underwater Drawdown (%)', data: ddSeries }],
+            chart: {
+                id: 'underwaterDrawdownChart',
+                group: 'backtest_studio',
+                type: 'area',
+                height: 200,
+                background: 'transparent',
+                toolbar: { show: false },
+                animations: { enabled: false }
+            },
+            theme: { mode: themeOpts.themeMode },
+            colors: ['#ef4444'],
+            fill: {
+                type: 'gradient',
+                gradient: {
+                    shade: themeOpts.themeMode,
+                    type: 'vertical',
+                    opacityFrom: 0.12,
+                    opacityTo: 0.42,
+                    stops: [0, 100]
+                }
+            },
+            stroke: { width: 2.2, curve: equityCurve.length <= 5 ? 'straight' : 'smooth' },
+            markers: equityCurve.length <= 5 ? { size: 4 } : { size: 0 },
+            annotations: {
+                yaxis: [{
+                    y: 0,
+                    borderColor: 'rgba(148, 163, 184, 0.5)',
+                    strokeDashArray: 4,
+                    label: {
+                        borderColor: 'transparent',
+                        style: {
+                            color: '#94a3b8',
+                            background: themeOpts.themeMode === 'light' ? 'rgba(241, 245, 249, 0.85)' : 'rgba(15, 23, 42, 0.85)',
+                            fontSize: '10px',
+                            fontFamily: 'JetBrains Mono',
+                            fontWeight: 600
+                        },
+                        text: '0.0% Running Peak'
+                    }
+                }]
+            },
+            xaxis: {
+                type: 'datetime',
+                ...(hasSpanDd ? { min: minTsDd, max: maxTsDd } : {}),
+                labels: {
+                    show: true,
+                    style: { colors: themeOpts.labelColor, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                    datetimeFormatter: { year: 'yyyy', month: 'MMM \'yy', day: 'dd MMM' }
+                },
+                axisBorder: { color: themeOpts.axisBorderColor }
+            },
+            yaxis: {
+                min: yMinDd,
+                max: 0,
+                forceNiceScale: true,
+                labels: {
+                    style: { colors: themeOpts.labelColor, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                    formatter: val => `${val !== null && val !== undefined ? Number(val).toFixed(1) : '0.0'}%`
+                }
+            },
+            grid: { borderColor: themeOpts.gridBorderColor, strokeDashArray: 3 },
+            tooltip: {
+                theme: themeOpts.tooltipTheme,
+                x: { format: 'dd MMM yyyy' },
+                y: { formatter: val => `${Number(val || 0).toFixed(2)}% below peak` }
+            }
+        };
+
+        try {
+            state.charts.drawdown = new ApexCharts(container, ddOptions);
+            await state.charts.drawdown.render();
+        } catch (chartErr) {
+            console.warn('[renderDrawdownChart] Underwater render error:', chartErr);
+        }
+        return;
+    }
+
+    if (titleEl) titleEl.textContent = 'Performance Relative to Initial Investment (% Net Return)';
+    const finalStratReturnPreview = equityCurve.length > 0 && initialCapital > 0
+        ? ((equityCurve[equityCurve.length - 1].strategyEquity - initialCapital) / initialCapital) * 100
+        : 0;
+    const previewColor = finalStratReturnPreview >= 0 ? '#10b981' : '#ef4444';
+    const retIcon = document.getElementById('btReturnTitleIcon');
+    if (retIcon) retIcon.style.color = previewColor;
+    if (legendEl) {
+        legendEl.innerHTML = `
+            <span class="legend-item"><span id="btReturnLegendDot" class="indicator-dot" style="background: ${previewColor};"></span> Strategy (% vs Initial)</span>
+            <span class="legend-item"><span class="indicator-dot" style="background: #64748b;"></span> Buy &amp; Hold (% vs Initial)</span>
+            <span class="legend-item"><span class="indicator-dot" style="background: #94a3b8; border: 1px dashed #64748b;"></span> Initial Capital (0%)</span>
+        `;
+    }
 
     const stratSeries = equityCurve.map(p => {
         const retPct = initialCapital > 0 ? ((p.strategyEquity - initialCapital) / initialCapital) * 100 : 0;
@@ -2092,7 +2282,17 @@ function toggleBacktestTradeMarkers() {
 
     if (window._btActiveEquityCurve) {
         renderEquityChart(window._btActiveEquityCurve, window._btActiveTradesList || []);
-        renderDrawdownChart(window._btActiveEquityCurve, window._btActiveTradesList || []);
+        renderDrawdownChart(window._btActiveEquityCurve, window._btActiveTradesList || [], _currentBacktestResult?.drawdownCurve || null);
+    }
+}
+
+function setBacktestLowerChartMode(mode) {
+    const cleanMode = mode === 'drawdown' ? 'drawdown' : 'return';
+    state.backtestLowerChartMode = cleanMode;
+    document.getElementById('btLowerModeReturn')?.classList.toggle('active', cleanMode === 'return');
+    document.getElementById('btLowerModeDrawdown')?.classList.toggle('active', cleanMode === 'drawdown');
+    if (window._btActiveEquityCurve && window._btActiveEquityCurve.length > 0) {
+        renderDrawdownChart(window._btActiveEquityCurve, window._btActiveTradesList || [], _currentBacktestResult?.drawdownCurve || null);
     }
 }
 
@@ -2103,6 +2303,10 @@ const renderRelativeReturnChart = renderDrawdownChart;
 // WEB WORKER & DEFERRED BENCHMARK MATRIX ENGINE (PHASES 2 & 3)
 // -------------------------------------------------------------
 let _backtestWorker = null;
+const _workerPendingHandlers = {
+    matrix: null,
+    compareAll: null
+};
 
 function getBacktestWorker() {
     if (_backtestWorker !== null) return _backtestWorker;
@@ -2110,6 +2314,18 @@ function getBacktestWorker() {
         try {
             const ver = window.__ASSET_VERSION__ || (Date.now().toString());
             _backtestWorker = new Worker(`/static/js/backtest_worker.js?v=${encodeURIComponent(ver)}`);
+            _backtestWorker.onmessage = function (e) {
+                const data = e.data || {};
+                if (data.action === 'matrix_result' && _workerPendingHandlers.matrix) {
+                    _workerPendingHandlers.matrix(data);
+                } else if (data.action === 'compare_all_result' && _workerPendingHandlers.compareAll) {
+                    _workerPendingHandlers.compareAll(data);
+                }
+            };
+            _backtestWorker.onerror = function (err) {
+                if (_workerPendingHandlers.matrix) _workerPendingHandlers.matrix({ error: err });
+                if (_workerPendingHandlers.compareAll) _workerPendingHandlers.compareAll({ error: err });
+            };
         } catch (e) {
             console.warn('[BacktestStudio] Web Worker init failed, using main-thread fallback:', e);
             _backtestWorker = false;
@@ -2183,27 +2399,25 @@ function scheduleMultiStrategyComparison(timeseries, options) {
     const worker = getBacktestWorker();
     if (worker) {
         const requestId = ++_backtestWorkerRequestId;
-        let timeoutId = setTimeout(() => {
+        const timeoutId = setTimeout(() => {
             if (_backtestWorkerRequestId === requestId) {
                 console.warn('[BacktestStudio] Worker matrix timeout, falling back to main thread');
                 renderMultiStrategyComparison(lightweightTimeseries, options);
             }
         }, 3000);
 
-        worker.onmessage = function (e) {
-            const data = e.data || {};
-            if (data.action === 'matrix_result') {
-                if (data.requestId === requestId) {
+        _workerPendingHandlers.matrix = function (data) {
+            if (data.error) {
+                if (_backtestWorkerRequestId === requestId) {
                     clearTimeout(timeoutId);
-                    renderBenchmarkMatrixFromResults(data.results);
+                    console.warn('[BacktestWorker] Worker error, falling back to main thread:', data.error);
+                    renderMultiStrategyComparison(lightweightTimeseries, options);
                 }
+                return;
             }
-        };
-        worker.onerror = function (err) {
-            if (_backtestWorkerRequestId === requestId) {
+            if (data.requestId === requestId) {
                 clearTimeout(timeoutId);
-                console.warn('[BacktestWorker] Worker error, falling back to main thread:', err);
-                renderMultiStrategyComparison(lightweightTimeseries, options);
+                renderBenchmarkMatrixFromResults(data.results);
             }
         };
         try {
@@ -2226,6 +2440,216 @@ function scheduleMultiStrategyComparison(timeseries, options) {
             setTimeout(() => renderMultiStrategyComparison(lightweightTimeseries, options), 0);
         }
     }
+}
+
+function _buildLightweightTimeseries(timeseries, tfKey) {
+    const TF_BARS = {
+        '1mo': 22,
+        '3mo': 65,
+        '6mo': 130,
+        '1y': 252,
+        '2y': 504,
+        '3y': 756,
+        '5y': 1260,
+        'max': 999999
+    };
+    const barsLimit = TF_BARS[String(tfKey || '1y').toLowerCase()] || 252;
+    const sliced = (timeseries && timeseries.length > barsLimit) ? timeseries.slice(-barsLimit) : (timeseries || []);
+    return sliced.map(p => ({
+        time: p.time,
+        timestamp: p.timestamp,
+        open: p.open,
+        high: p.high,
+        low: p.low,
+        close: p.close,
+        volume: p.volume,
+        superTrendDir: p.superTrendDir,
+        macdHist: p.macdHist,
+        ema9: p.ema9,
+        ema21: p.ema21,
+        sma20: p.sma20,
+        sma50: p.sma50,
+        cmf: p.cmf,
+        bbUpper: p.bbUpper,
+        bbLower: p.bbLower,
+        rsi: p.rsi,
+        stochK: p.stochK,
+        stochD: p.stochD,
+        vwap: p.vwap,
+        conviction: p.aiConviction !== undefined ? p.aiConviction : p.conviction,
+        aiConviction: p.aiConviction !== undefined ? p.aiConviction : p.conviction
+    }));
+}
+
+function renderStrategyLeaderboard(results) {
+    const tbody = document.getElementById('btStrategyMatrixBody');
+    if (!tbody) return;
+    if (!Array.isArray(results) || results.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 0.82rem;">Insufficient data to rank strategies.</td></tr>';
+        return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    results.forEach((item, idx) => {
+        const sim = item.sim || item;
+        const stratKey = item.key || sim.strategy || '';
+        const isCurrent = stratKey === state.backtestStrategy;
+        const ret = Number.isFinite(sim.strategyReturnPct) ? sim.strategyReturnPct : 0;
+        const alpha = Number.isFinite(sim.alpha) ? sim.alpha : 0;
+        const winRate = Number.isFinite(sim.winRatePct) ? sim.winRatePct : 0;
+        const maxDd = Number.isFinite(sim.maxDrawdownPct) ? sim.maxDrawdownPct : 0;
+        const sharpe = Number.isFinite(sim.sharpeRatio) ? sim.sharpeRatio : 0;
+        const sortino = Number.isFinite(sim.sortinoRatio) ? sim.sortinoRatio : 0;
+        const pf = Number.isFinite(sim.profitFactor) ? sim.profitFactor : 0;
+
+        const tr = document.createElement('tr');
+        if (isCurrent) tr.className = 'benchmark-row-active';
+        tr.innerHTML = `
+            <td class="mono" style="font-weight: 800; color: ${idx === 0 ? 'var(--accent-amber)' : 'var(--text-secondary)'};">#${idx + 1}</td>
+            <td>
+                <div style="font-weight: 700; color: ${isCurrent ? 'var(--accent-cyan)' : 'var(--text-primary)'};">${escapeHtml(item.name || stratKey)}</div>
+                <div style="font-size: 0.72rem; color: var(--text-muted);">${escapeHtml(item.desc || '')}</div>
+            </td>
+            <td class="mono" style="font-weight: 800; color: ${ret >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'};">${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%</td>
+            <td class="mono" style="font-weight: 700; color: ${alpha >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'};">${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%</td>
+            <td class="mono">${winRate.toFixed(1)}%</td>
+            <td class="mono" style="color: var(--accent-red);">-${maxDd.toFixed(2)}%</td>
+            <td class="mono" style="color: var(--accent-cyan); font-weight: 700;">${sharpe.toFixed(2)}</td>
+            <td class="mono">${sortino.toFixed(2)}</td>
+            <td class="mono">${pf.toFixed(2)}x</td>
+            <td>
+                ${isCurrent
+                    ? '<span class="badge-pill badge-neutral" style="font-size: 0.72rem;">Loaded</span>'
+                    : `<button type="button" class="btn-toggle" onclick="loadComparedStrategy('${escapeHtml(stratKey)}')" style="padding: 4px 10px; font-size: 0.75rem;">Load</button>`}
+            </td>
+        `;
+        fragment.appendChild(tr);
+    });
+
+    tbody.innerHTML = '';
+    tbody.appendChild(fragment);
+}
+
+function compareAllBacktestStrategies() {
+    const ticker = state.backtestTicker || 'NVDA';
+    const stock = state.stocksData?.[ticker];
+    const card = document.getElementById('btStrategyMatrixCard');
+    const tbody = document.getElementById('btStrategyMatrixBody');
+    const metaEl = document.getElementById('btStrategyMatrixMeta');
+
+    if (card) {
+        card.style.display = 'block';
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    if (!stock || !Array.isArray(stock.timeseries) || stock.timeseries.length < 2) {
+        if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 20px; color: var(--text-muted); font-size: 0.82rem;">Load historical data for ${escapeHtml(ticker)} first to compare all 8 strategies.</td></tr>`;
+        }
+        if (typeof showToast === 'function') {
+            showToast(`No historical data loaded for ${ticker}.`, 'warning');
+        }
+        return;
+    }
+
+    if (metaEl) {
+        metaEl.textContent = `${ticker} • ${(state.backtestTimeframe || '1y').toUpperCase()} • ${state.backtestMode === 'long_short' ? 'Long/Short' : 'Long-Only'}`;
+    }
+
+    if (tbody) {
+        tbody.innerHTML = `
+            <tr class="matrix-loading-row">
+                <td colspan="10" style="text-align: center; padding: 22px; color: var(--text-muted); font-size: 0.8rem;">
+                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                        <div class="bt-spinner-ring"></div>
+                        <span>Evaluating all 8 strategies for ${escapeHtml(ticker)}...</span>
+                    </div>
+                </td>
+            </tr>`;
+    }
+
+    const options = {
+        ticker,
+        timeframe: state.backtestTimeframe || '1y',
+        initialCapital: state.backtestCapital,
+        stopLossPct: state.backtestStopLoss,
+        takeProfitPct: state.backtestTakeProfit,
+        slippagePct: state.backtestSlippage,
+        mode: state.backtestMode || 'long_only'
+    };
+
+    const lightweight = _buildLightweightTimeseries(stock.timeseries, options.timeframe);
+
+    const runFallback = () => {
+        const STRATEGIES = [
+            { key: 'omni_consensus', name: '👑 Omni-Consensus Master Ensemble', desc: 'All 9 Indicators Unified' },
+            { key: 'ai_conviction', name: '🤖 AI Conviction Model', desc: 'Dynamic Thresholding' },
+            { key: 'supertrend', name: '📈 SuperTrend Trend Follower', desc: 'ATR Volatility Trailing' },
+            { key: 'ema_cross', name: '⚡ EMA 9 / 21 Cross', desc: 'Golden / Death Cross' },
+            { key: 'bollinger', name: '🎯 Bollinger Bands', desc: '20-day 2σ Mean Reversion' },
+            { key: 'momentum', name: '🌊 MACD + RSI Dual Momentum', desc: 'Trend & Velocity' },
+            { key: 'stochastic', name: '⚡ Stochastic Oscillator', desc: '14, 3, 3 Momentum Cross' },
+            { key: 'cmf_breakout', name: '💧 CMF Volume Breakout', desc: 'Chaikin Money Flow' }
+        ];
+        const rows = STRATEGIES.map(s => {
+            const sim = calculateClientBacktest(lightweight, s.key, options);
+            return sim ? { ...s, sim } : null;
+        }).filter(Boolean).sort((a, b) => b.sim.strategyReturnPct - a.sim.strategyReturnPct);
+        renderStrategyLeaderboard(rows);
+    };
+
+    const worker = getBacktestWorker();
+    if (worker) {
+        const requestId = ++_compareAllWorkerRequestId;
+        const timeoutId = setTimeout(() => {
+            if (_compareAllWorkerRequestId === requestId) runFallback();
+        }, 3000);
+
+        _workerPendingHandlers.compareAll = function (data) {
+            if (data.error) {
+                if (_compareAllWorkerRequestId === requestId) {
+                    clearTimeout(timeoutId);
+                    runFallback();
+                }
+                return;
+            }
+            if (data.requestId === requestId) {
+                clearTimeout(timeoutId);
+                renderStrategyLeaderboard(data.results);
+            }
+        };
+
+        try {
+            worker.postMessage({
+                action: 'compare_all',
+                timeseries: lightweight,
+                options,
+                requestId
+            });
+        } catch (_err) {
+            clearTimeout(timeoutId);
+            runFallback();
+        }
+    } else {
+        setTimeout(runFallback, 0);
+    }
+}
+
+function loadComparedStrategy(strategyId) {
+    if (!strategyId) return;
+    onBacktestStrategySelectChange(strategyId);
+    const eqEl = document.getElementById('equityChartContainer');
+    if (eqEl) eqEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (typeof showToast === 'function') {
+        showToast(`Loaded strategy: ${strategyId.replace(/_/g, ' ')}`, 'success', 2200);
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.compareAllBacktestStrategies = compareAllBacktestStrategies;
+    window.loadComparedStrategy = loadComparedStrategy;
+    window.setBacktestLowerChartMode = setBacktestLowerChartMode;
+    window.exportBacktestTradesCSV = exportBacktestTradesCSV;
 }
 
 /**

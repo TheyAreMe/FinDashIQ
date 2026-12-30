@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from flask import Blueprint, jsonify, request, session
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -8,6 +9,7 @@ from routes.helpers import (
 from services.security_service import (
     ensure_csrf_token,
     login_protector,
+    validate_ai_base_url,
     verify_turnstile_token,
 )
 
@@ -157,7 +159,7 @@ def api_auth_update_theme():
 
 @auth_bp.route('/api/auth/update-ai-settings', methods=['POST'])
 def api_auth_update_ai_settings():
-    """Updates AI provider, model, custom model override, and BYOK API keys for the active user."""
+    """Updates AI provider, model, custom model override, reasoning effort, custom base URL, and BYOK API keys for the active user."""
     user, username = get_current_user_data()
     if not user:
         return jsonify({"success": False, "error": "Authentication required."}), 401
@@ -166,6 +168,17 @@ def api_auth_update_ai_settings():
     users = load_users()
     if username not in users:
         return jsonify({"success": False, "error": "User record not found."}), 404
+
+    if 'customBaseUrl' in data:
+        raw_base_url = str(data.get('customBaseUrl') or '').strip().rstrip('/')
+        if raw_base_url:
+            is_admin = str(user.get('role') or '').lower() == 'admin'
+            env_allow_local = os.environ.get("ALLOW_LOCAL_AI_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+            ok, err_msg = validate_ai_base_url(raw_base_url, allow_local=is_admin or env_allow_local)
+            if not ok:
+                return jsonify({"success": False, "error": err_msg}), 400
+            data = dict(data)
+            data['customBaseUrl'] = raw_base_url
 
     existing_ai = users[username].get('aiSettings')
     users[username]['aiSettings'] = normalize_ai_settings(
@@ -208,6 +221,7 @@ def api_auth_change_password():
         return jsonify({"success": False, "error": "Incorrect current password."}), 400
 
     target_user['passwordHash'] = generate_password_hash(new_pass)
+    target_user['mustChangePassword'] = False
     save_users(users)
     return jsonify({"success": True, "message": "Password changed successfully."}), 200
 

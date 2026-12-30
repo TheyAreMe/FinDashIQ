@@ -7,9 +7,10 @@ self.onmessage = function (e) {
     const data = e.data || {};
     const { action, timeseries, strategies, options, requestId } = data;
 
-    if (action === 'simulate_matrix') {
+    if (action === 'simulate_matrix' || action === 'compare_all') {
+        const resultAction = action === 'compare_all' ? 'compare_all_result' : 'matrix_result';
         if (!timeseries || !Array.isArray(timeseries) || timeseries.length < 2) {
-            self.postMessage({ action: 'matrix_result', requestId, results: [] });
+            self.postMessage({ action: resultAction, requestId, results: [] });
             return;
         }
 
@@ -41,8 +42,10 @@ self.onmessage = function (e) {
                         alpha: sim.alpha,
                         winRatePct: sim.winRatePct,
                         profitFactor: sim.profitFactor,
+                        expectancy: sim.expectancy,
                         sharpeRatio: sim.sharpeRatio,
                         sortinoRatio: sim.sortinoRatio,
+                        calmarRatio: sim.calmarRatio,
                         maxDrawdownPct: sim.maxDrawdownPct,
                         totalTrades: sim.totalTrades,
                         winningTrades: sim.winningTrades,
@@ -55,7 +58,7 @@ self.onmessage = function (e) {
 
         // Sort descending by total strategy return
         results.sort((a, b) => b.sim.strategyReturnPct - a.sim.strategyReturnPct);
-        self.postMessage({ action: 'matrix_result', requestId, results });
+        self.postMessage({ action: resultAction, requestId, results });
     }
 };
 
@@ -96,6 +99,7 @@ function runSimulation(rawTimeseries, strategy, options) {
     const trades = [];
     const closedTrades = [];
     const equityCurve = [];
+    const drawdownCurve = [];
     const initialPrice = timeseries[0].close || 1;
     let peakEquity = capital;
     let maxDrawdown = 0;
@@ -550,12 +554,17 @@ function runSimulation(rawTimeseries, strategy, options) {
             drawdownPct: dd,
             inMarket: position !== 0
         });
+        drawdownCurve.push({
+            time: date,
+            timestamp: ts,
+            pct: dd > 0 ? -Math.round(dd * 100) / 100 : 0
+        });
     }
 
     const finalEquity = equityCurve.length > 0 ? equityCurve[equityCurve.length - 1].strategyEquity : capital;
     const finalBuyHold = equityCurve.length > 0 ? equityCurve[equityCurve.length - 1].buyHoldEquity : capital;
-    const stratReturn = ((finalEquity - initialCapital) / initialCapital) * 100;
-    const bhReturn = ((finalBuyHold - initialCapital) / initialCapital) * 100;
+    const stratReturn = initialCapital > 0 ? ((finalEquity - initialCapital) / initialCapital) * 100 : 0;
+    const bhReturn = initialCapital > 0 ? ((finalBuyHold - initialCapital) / initialCapital) * 100 : 0;
 
     const winningTrades = closedTrades.filter(t => (t.pnl || 0) > 0);
     const losingTrades = closedTrades.filter(t => (t.pnl || 0) <= 0);
@@ -563,14 +572,20 @@ function runSimulation(rawTimeseries, strategy, options) {
 
     const grossProfit = winningTrades.reduce((acc, t) => acc + (t.pnl || 0), 0);
     const grossLoss = Math.abs(losingTrades.reduce((acc, t) => acc + (t.pnl || 0), 0));
-    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99 : 1.0);
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99 : 0);
 
-    // Sharpe & Sortino
+    const winProb = closedTrades.length > 0 ? winningTrades.length / closedTrades.length : 0;
+    const avgWin = winningTrades.length > 0 ? grossProfit / winningTrades.length : 0;
+    const avgLoss = losingTrades.length > 0 ? grossLoss / losingTrades.length : 0;
+    const expectancy = closedTrades.length > 0 ? (winProb * avgWin - (1 - winProb) * avgLoss) : 0;
+
+    // Sharpe, Sortino & Calmar
     let dailyReturns = [];
     for (let i = 1; i < equityCurve.length; i++) {
         const prev = equityCurve[i - 1].strategyEquity || 1;
         const curr = equityCurve[i].strategyEquity || 1;
-        dailyReturns.push((curr - prev) / prev);
+        const r = prev > 0 ? (curr - prev) / prev : 0;
+        if (Number.isFinite(r)) dailyReturns.push(r);
     }
     let meanReturn = dailyReturns.length > 0 ? dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length : 0;
     let variance = dailyReturns.length > 1 ? dailyReturns.reduce((a, b) => a + Math.pow(b - meanReturn, 2), 0) / (dailyReturns.length - 1) : 0;
@@ -583,21 +598,34 @@ function runSimulation(rawTimeseries, strategy, options) {
     const sharpeRatio = stdDev > 0 ? (meanReturn / stdDev) * annualFactor : 0;
     const sortinoRatio = downsideStdDev > 0 ? (meanReturn / downsideStdDev) * annualFactor : (sharpeRatio > 0 ? 99 : 0);
 
+    const effectiveBars = Math.max(1, equityCurve.length - 1);
+    const annualizedReturnPct = (effectiveBars >= 20 && initialCapital > 0 && finalEquity > 0)
+        ? (Math.pow(finalEquity / initialCapital, 252 / effectiveBars) - 1) * 100
+        : stratReturn;
+    const calmarRatio = maxDrawdown > 0.0001
+        ? annualizedReturnPct / maxDrawdown
+        : (annualizedReturnPct > 0 ? 99 : 0);
+
+    const safeMetric = (v) => Number.isFinite(v) ? v : 0;
+
     return {
         strategy: strategy,
         totalBars: timeseries.length,
         initialCapital: initialCapital,
         finalEquity: finalEquity,
-        strategyReturnPct: stratReturn,
-        buyHoldReturnPct: bhReturn,
-        alpha: stratReturn - bhReturn,
-        maxDrawdownPct: maxDrawdown,
-        sharpeRatio: isNaN(sharpeRatio) ? 0 : sharpeRatio,
-        sortinoRatio: isNaN(sortinoRatio) ? 0 : sortinoRatio,
+        strategyReturnPct: safeMetric(stratReturn),
+        buyHoldReturnPct: safeMetric(bhReturn),
+        alpha: safeMetric(stratReturn - bhReturn),
+        maxDrawdownPct: safeMetric(maxDrawdown),
+        sharpeRatio: safeMetric(sharpeRatio),
+        sortinoRatio: safeMetric(sortinoRatio),
+        calmarRatio: safeMetric(calmarRatio),
+        expectancy: safeMetric(expectancy),
         totalTrades: closedTrades.length,
         winningTrades: winningTrades.length,
         losingTrades: losingTrades.length,
-        winRatePct: winRate,
-        profitFactor: profitFactor
+        winRatePct: safeMetric(winRate),
+        profitFactor: safeMetric(profitFactor),
+        drawdownCurve: drawdownCurve
     };
 }

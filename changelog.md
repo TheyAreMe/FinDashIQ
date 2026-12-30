@@ -1,5 +1,40 @@
 # 📋 Changelog
 
+## v0.1.7 ➔ v0.2.0 Delta
+
+### 📦 Dependency & Frontend Asset Upgrades
+- **Python Backend Libraries**: Upgraded `requirements.txt` floors and installed latest verified releases (`pandas 3.1.2`, `numpy 2.6.0`, `yfinance 1.9.0`, `cryptography 51.0.1`, `python-dotenv 1.2.5`, `packaging 26.4`, alongside `flask 3.1.3`, `werkzeug 3.1.9`, `requests 2.34.2`, `gunicorn 27.0.1`).
+- **Frontend CDN Libraries with Verified SHA-384 SRI**: Upgraded `lucide` (`1.77.0` ➔ `1.97.0`) and lazy-loaded `apexcharts` (`8.9.1` ➔ `8.10.2`) with updated Subresource Integrity hashes.
+
+### 🧠 9-Provider AI Engine & Latest-Only Model Catalog (December 2026)
+- **Latest-Only Flagship Models**: Upgraded Google Gemini default to **`gemini-helium`** (alongside `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`), Anthropic Claude default to **`claude-sonnet-5-6`** (`claude-opus-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`), and OpenAI GPT default to **`gpt-6.2-sol`** (`gpt-6.3-astra`, `gpt-6.1-terra`, `gpt-6-luna`). Removed deprecated/older models (all Gemini 2.5/3.x, Claude 5.5 Sonnet/Opus, GPT-6.1 Sol / 6.2 Astra) with automatic `DEPRECATED_MODEL_MIGRATIONS`.
+- **6 New OpenAI-Compatible BYOK Providers**: Added **xAI Grok** (`grok-4.7`, `grok-4.3`, `grok-4.20`), **DeepSeek** (`deepseek-flash`, `deepseek-v4-pro`), **Mistral AI** (`mistral-5-0-flash`, `mistral-large-2512`, `mistral-5-0-nano`), **Groq LPU** (`qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.3-70b-versatile`), **OpenRouter**, and SSRF-guarded **Custom / Local Ollama** (`validate_ai_base_url` with `ALLOW_LOCAL_AI_ENDPOINTS` / admin loopback gate).
+- **Dynamic Catalog Sync & Reasoning Effort**: Frontend `AI_PROVIDER_CATALOG` now hydrates from `/api/ai/catalog`. Added user-selectable **Reasoning Depth / Thinking Effort** (`auto`, `low`, `medium`, `high`) and Fernet-encrypted storage across all 9 provider keys.
+
+### 🚀 Existing Feature Upgrades (`U1`–`U4`)
+- **Watchlist Hub (`U1`)**: Added Portfolio Breadth Strip (Advancers/Decliners, Avg Conviction, Top Mover, Active Catalysts), quick search, signal filter pills (`All`, `Bullish`, `Bearish`, `Catalyst`, `Oversold RSI<35`), sort dropdown, and clickable Table column headers (auto-pausing drag-reorder when sorted/filtered).
+- **Deep-Dive Terminal & AI Copilot (`U2`)**: Added **AI Targets** chart overlay toggle (Entry Zone band, Stop-Loss, TP1, TP2 annotations), **5 Specialized Copilot Personas** (`Copilot`, `Quant Analyst`, `Risk Advisor`, `Macro Strategist`, `Signal Planner`), and 1-click **Force AI Re-Synthesize** (`bypassAiCache`) with relative generation timestamp.
+- **Backtesting Studio (`U3`)**: Added **Compare All 8 Strategies** parallel Web Worker leaderboard matrix, institutional risk ratios (**Sortino**, **Calmar**, **Profit Factor**, **Expectancy**), **Underwater Drawdown `%`** lower chart toggle, and **Export Trades CSV**.
+- **Stock Scanner & Signal Alerts (`U4`)**: Added Scanner sort controls, multi-select checkboxes, and batch Watchlist add (`Add Selected` / `Add Top 5`); added Alert per-rule cooldown deduplication (`15m`/`1h`/`4h`/`24h`), persisted enriched dispatch audit ledger (`GET /api/alerts/history` with Price, RSI, CMF, Conviction pills), search/status filtering, and 1-click retry (`POST /api/alerts/retry/<id>`).
+
+### ✨ New Institutional Features (`F1`–`F3`)
+- **Peer Comparison & Correlation Matrix (`F1`)**: Added `POST /api/stocks/compare` and Deep-Dive Fundamentals section comparing 2–6 stocks via normalized `%` return chart overlay, color-coded Pearson daily return correlation matrix, and factor scorecard.
+- **ATR Position Sizer & Risk Calculator (`F2`)**: Interactive sizing widget in Tactical Execution calculating exact shares, capital required, max loss at stop, and `1R`/`2R`/`3R` targets in the active display currency.
+- **Global Macro & Volatility Regime Ribbon (`F3`)**: Collapsible header pulse bar backed by 5-minute cached `GET /api/market/macro-pulse` tracking `SPY`, `QQQ`, `^VIX` (Calm / Elevated / High Fear regime), `^TNX` (10Y), `GC=F` (Gold), and `BTC-USD`.
+
+### 🐛 Post-Release Fixes & Polish
+- **Watchlist Filters & Ordering**: Scoped locked drag-reorder dimming exclusively to `.card-drag-handle.is-locked` / `.table-drag-handle.is-locked` so cards and rows stay at full opacity; unified mutually exclusive stance filtering (`Bullish`, `Neutral`, `Bearish`), added `1D Gainers` pill and live `(N)` pill counts, expanded bidirectional sort dropdown + clickable `Price`/`6M Trend` table headers, added deterministic tie-breakers, fixed Stage 1 `aiAnalysis` cache merging, and hardened Scanner numeric sorting.
+- **Macro Pulse / Regime Ribbon Reliability**: Added backend singleflight fetch locking (`_MACRO_PULSE_FETCH_LOCK`), `10d` history window with retry, raw unrounded `changePct` precision, short `15s` TTL for partial responses (`300s` for complete), frontend in-flight deduplication, 4s partial auto-retry, 5m background auto-refresh, inverted `^VIX` color polarity, and 2-decimal regime badge precision.
+- **First-Boot Admin Setup Banner & `.env.example` Documentation**: Documented `ADMIN_BOOTSTRAP_PASSWORD` in `.env.example`, restored `admin` / `admin123` as the initial first-boot default (when `ADMIN_BOOTSTRAP_PASSWORD` is unset) with a prominent stderr startup banner triggered in `create_app()` (works under both `python app.py` and Gunicorn), `mustChangePassword` post-login reminder toast, and kept the 12-character minimum password policy on password changes.
+
+
+---------------------------------------------------------------
+## v0.1.6 ➔ v0.1.7 Delta
+
+- Styled **Choose File** button in Watchlist & Scanner Export/Import modal with dark/bright theme support, keyboard accessibility, and selected filename preview.
+
+
+---------------------------------------------------------------
 ## v0.1.5 ➔ v0.1.6 Delta
 
 ### 🛡️ Gunicorn Cluster Telemetry & Active RAM Defragmentation

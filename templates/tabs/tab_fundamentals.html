@@ -123,4 +123,68 @@
             </div>
         </div>
     </div>
+
+    <!-- Peer Comparison & Return Correlation Matrix -->
+    <div id="peerComparisonSection" class="glass-card peer-comparison-section">
+        <div class="card-header-styled peer-comparison-header">
+            <div class="card-header-title">
+                <i data-lucide="git-compare" style="color: var(--accent-cyan);"></i>
+                <div>
+                    <span>Peer Comparison &amp; Return Correlation Matrix</span>
+                    <div class="peer-section-subtitle">Normalized performance overlay, Pearson daily return correlations &amp; multi-factor scorecard</div>
+                </div>
+            </div>
+            <div class="peer-compare-controls">
+                <input type="text" id="peerCompareInput" class="peer-compare-input mono"
+                    placeholder="NVDA, MSFT, AMD, AVGO"
+                    aria-label="Comma-separated peer tickers"
+                    onkeydown="if (event.key === 'Enter') { event.preventDefault(); runPeerComparison(); }">
+                <select id="peerComparePeriod" class="peer-compare-period" aria-label="Comparison period">
+                    <option value="1mo">1M</option>
+                    <option value="3mo">3M</option>
+                    <option value="6mo" selected>6M</option>
+                    <option value="1y">1Y</option>
+                    <option value="2y">2Y</option>
+                </select>
+                <button type="button" id="btnRunPeerCompare" class="btn-primary peer-compare-btn" onclick="runPeerComparison()">
+                    <i data-lucide="bar-chart-3" style="width: 14px; height: 14px;"></i>
+                    <span>Compare Peers</span>
+                </button>
+            </div>
+        </div>
+
+        <div id="peerCompareStatus" class="peer-compare-status" style="display: none;"></div>
+
+        <div class="peer-chart-card">
+            <div class="peer-subcard-title">
+                <span>Normalized Return Comparison (%)</span>
+                <span class="badge-pill badge-neutral mono" style="font-size: 0.7rem;">Base = 0.0%</span>
+            </div>
+            <div id="peerComparisonChart" class="peer-comparison-chart">
+                <div class="peer-empty-hint">Enter comma-separated tickers and click <strong>Compare Peers</strong> to plot normalized returns and correlations.</div>
+            </div>
+        </div>
+
+        <div class="peer-tables-grid">
+            <div class="peer-table-card">
+                <div class="peer-subcard-title">
+                    <span>Pearson Daily Return Correlation</span>
+                    <span class="peer-corr-legend mono">-1.0 ↔ +1.0</span>
+                </div>
+                <div id="peerCorrelationTable" class="table-responsive peer-table-container">
+                    <div class="peer-empty-hint">Correlation matrix will render after running a peer comparison.</div>
+                </div>
+            </div>
+
+            <div class="peer-table-card">
+                <div class="peer-subcard-title">
+                    <span>Multi-Factor Peer Scorecard</span>
+                    <span class="badge-pill badge-neutral" style="font-size: 0.68rem;">Valuation &amp; Momentum</span>
+                </div>
+                <div id="peerScorecardTable" class="table-responsive peer-table-container">
+                    <div class="peer-empty-hint">Peer factor scorecard will render after running a peer comparison.</div>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>

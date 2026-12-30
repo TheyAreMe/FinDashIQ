@@ -460,6 +460,13 @@ def create_app() -> Flask:
     # Register modular blueprints
     register_blueprints(app)
 
+    # Ensure initial admin account & first-boot banner fire on startup (Flask & Gunicorn)
+    if not os.environ.get('PYTEST_CURRENT_TEST'):
+        try:
+            load_users()
+        except Exception:
+            pass
+
     return app
 
 

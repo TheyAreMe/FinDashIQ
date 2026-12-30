@@ -16,7 +16,16 @@
                             </div>
                         </div>
                     </div>
-                    <span id="aiEngineMetaBadge" class="badge-pill badge-neutral" style="font-size: 0.72rem;">Built-in Quant</span>
+                    <div class="ai-header-meta-group">
+                        <span id="aiGeneratedAtLabel" class="ai-generated-at-label" title="AI synthesis timestamp">Quantitative snapshot</span>
+                        <span id="aiEngineMetaBadge" class="badge-pill badge-neutral" style="font-size: 0.72rem;">Built-in Quant</span>
+                        <button type="button" id="btnForceResynthesizeAI" class="btn-toggle ai-resynth-btn"
+                            onclick="forceResynthesizeAI()" title="Bypass cache and force fresh AI synthesis"
+                            aria-label="Bypass cache and force fresh AI synthesis">
+                            <i data-lucide="refresh-cw" style="width: 13px; height: 13px;"></i>
+                            <span>Re-synthesize</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="ai-main-grid">
@@ -127,6 +136,55 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- ATR Position Sizer & Risk Calculator -->
+                        <div id="atrPositionSizerCard" class="atr-sizer-card">
+                            <div class="atr-sizer-header">
+                                <div class="atr-sizer-title">
+                                    <i data-lucide="calculator" style="width: 14px; height: 14px; color: var(--accent-cyan);"></i>
+                                    <span>ATR Position Sizer &amp; Risk Calculator</span>
+                                </div>
+                                <span id="sizerBasisLabel" class="atr-sizer-basis mono">Entry / Stop basis</span>
+                            </div>
+
+                            <div class="sizer-inputs-row">
+                                <label class="sizer-input-group" for="sizerAccountSize">
+                                    <span class="sizer-input-label">Account Size</span>
+                                    <input type="number" id="sizerAccountSize" class="sizer-input mono" value="10000" min="100" step="500" oninput="updateATRPositionSizer()">
+                                </label>
+                                <label class="sizer-input-group" for="sizerRiskPct">
+                                    <span class="sizer-input-label">Risk per Trade (%)</span>
+                                    <input type="number" id="sizerRiskPct" class="sizer-input mono" value="1.0" min="0.1" max="10" step="0.1" oninput="updateATRPositionSizer()">
+                                </label>
+                            </div>
+
+                            <div class="sizer-grid">
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">Suggested Shares</span>
+                                    <span id="sizerShares" class="sizer-metric-value mono">--</span>
+                                </div>
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">Capital Required</span>
+                                    <span id="sizerCapital" class="sizer-metric-value mono">--</span>
+                                </div>
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">Max Loss @ Stop</span>
+                                    <span id="sizerMaxLoss" class="sizer-metric-value mono" style="color: var(--accent-red);">--</span>
+                                </div>
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">1R Target</span>
+                                    <span id="sizerR1" class="sizer-metric-value mono" style="color: var(--accent-green);">--</span>
+                                </div>
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">2R Target</span>
+                                    <span id="sizerR2" class="sizer-metric-value mono" style="color: var(--accent-green);">--</span>
+                                </div>
+                                <div class="sizer-metric">
+                                    <span class="sizer-metric-label">3R Target</span>
+                                    <span id="sizerR3" class="sizer-metric-value mono" style="color: var(--accent-cyan);">--</span>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -185,6 +243,15 @@
                             <span>Clear</span>
                         </button>
                     </div>
+                </div>
+
+                <!-- Copilot Persona Selector Pills -->
+                <div id="copilotPersonaBar" class="copilot-persona-bar" role="tablist" aria-label="Copilot Persona Selector">
+                    <button type="button" class="copilot-persona-pill active" data-persona="copilot" onclick="setCopilotPersona('copilot')">Copilot</button>
+                    <button type="button" class="copilot-persona-pill" data-persona="analyst" onclick="setCopilotPersona('analyst')">Quant Analyst</button>
+                    <button type="button" class="copilot-persona-pill" data-persona="advisor" onclick="setCopilotPersona('advisor')">Risk Advisor</button>
+                    <button type="button" class="copilot-persona-pill" data-persona="strategist" onclick="setCopilotPersona('strategist')">Macro Strategist</button>
+                    <button type="button" class="copilot-persona-pill" data-persona="signals" onclick="setCopilotPersona('signals')">Signal Planner</button>
                 </div>
 
                 <div id="copilotMessages" class="copilot-messages-container">

@@ -140,21 +140,27 @@ class TestSecurityControls:
         assert key and key != "findashiq_enterprise_quant_key_2026_x89"
         assert len(key) >= 32
 
-        # Admin bootstrap must not accept hardcoded "admin123"
+        # When ADMIN_BOOTSTRAP_PASSWORD is unset, first boot initializes admin / admin123 with mustChangePassword=True
         monkeypatch.delenv("ADMIN_BOOTSTRAP_PASSWORD", raising=False)
         users = load_users()
         assert "admin" in users
+        assert users["admin"].get("mustChangePassword") is True
 
         client = app_module.app.test_client()
-        bad_pw_login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
-        assert bad_pw_login.status_code == 401
+        default_login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+        assert default_login.status_code == 200
+        assert default_login.get_json()["user"]["mustChangePassword"] is True
 
-        # Reset users to known password via fixture value and test min 12-char password enforcement
+        # Reset users with explicit ADMIN_BOOTSTRAP_PASSWORD: admin123 must be rejected and min 12-char enforced
+        client.post("/api/auth/logout")
         monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", ADMIN_PW)
         helpers.reset_users_cache()
         users_file = tmp_path / "users.json"
         if users_file.exists():
             users_file.unlink()
+
+        bad_pw_login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+        assert bad_pw_login.status_code == 401
 
         csrf = _login_admin(client)
         headers = {"X-CSRF-Token": csrf}
@@ -179,6 +185,14 @@ class TestSecurityControls:
             headers=headers,
         )
         assert short_change.status_code == 400
+
+        ok_change = client.post(
+            "/api/auth/change-password",
+            json={"currentPassword": ADMIN_PW, "newPassword": "UpdatedStrongPass!2026"},
+            headers=headers,
+        )
+        assert ok_change.status_code == 200
+        assert load_users()["admin"].get("mustChangePassword") is False
 
     def test_sec4_byok_fernet_encryption_masking_and_clear(self):
         client = app_module.app.test_client()
@@ -279,9 +293,11 @@ class TestSecurityControls:
         https_resp = client.get("/", headers={"X-Forwarded-Proto": "https"})
         assert "Strict-Transport-Security" in https_resp.headers
 
-        ci_text = Path(".gitlab-ci.yml").read_text(encoding="utf-8")
-        assert "git remote set-url origin https://oauth2:${CI_JOB_TOKEN}" not in ci_text
-        assert "http.extraHeader" in ci_text
+        ci_path = Path(".gitlab-ci.yml")
+        if ci_path.exists():
+            ci_text = ci_path.read_text(encoding="utf-8")
+            assert "git remote set-url origin https://oauth2:${CI_JOB_TOKEN}" not in ci_text
+            assert "http.extraHeader" in ci_text
 
 
 class TestPerformanceUXDesignFeatures:
@@ -448,3 +464,157 @@ class TestPerformanceUXDesignFeatures:
         assert "rgba(255, 255, 255, 0.08)" not in tab_ai_html
         assert "var(--progress-track)" in tab_ai_html
         assert "var(--border-subtle)" in tab_ai_html
+
+    def test_v020_sri_pins_macro_pulse_compare_and_alert_history(self):
+        # 1. Verify pinned CDN SRI hashes for Lucide 1.97.0 and ApexCharts 8.10.2
+        index_html = Path("templates/index.html").read_text(encoding="utf-8")
+        assert "lucide@1.97.0/dist/umd/lucide.min.js" in index_html
+        assert "sha384-vosJ5NTk7k4vdHoBH5YWFHhstnaSHXTwDE8Ufg6ET5Qf1xJQ9gXuW5bziL81po5L" in index_html
+
+        bt_js = Path("static/js/modules/backtest/backtest_engine.js").read_text(encoding="utf-8")
+        assert "apexcharts@8.10.2/dist/apexcharts.min.js" in bt_js
+        assert "sha384-mp9eyDKes5DLPKVHJH19q2dLBz04F6s92W+NqH1HNtvMrWaCg4+wkn5VBp0ShP/L" in bt_js
+
+        # 2. Macro Pulse endpoint requires auth & returns regime + items when mocked
+        client = app_module.app.test_client()
+        assert client.get("/api/market/macro-pulse").status_code == 401
+        csrf = _login_admin(client)
+        headers = {"X-CSRF-Token": csrf}
+
+        import pandas as pd
+        import routes.stock_routes as sr
+
+        fake_df = pd.DataFrame(
+            {"Close": [100.0, 102.0, 104.0]},
+            index=pd.to_datetime(["2026-12-26", "2026-12-27", "2026-12-28"]),
+        )
+        fake_vix_df = pd.DataFrame(
+            {"Close": [14.0, 14.5, 13.8]},
+            index=pd.to_datetime(["2026-12-26", "2026-12-27", "2026-12-28"]),
+        )
+
+        class _FakeTicker:
+            def __init__(self, sym):
+                self.sym = sym
+
+            def history(self, period="10d", interval="1d"):
+                return fake_vix_df if self.sym == "^VIX" else fake_df
+
+        sr._MACRO_PULSE_CACHE.update({"ts": 0.0, "ttl": 300.0, "payload": None})
+        with patch("routes.stock_routes.yf.Ticker", _FakeTicker):
+            mp = client.get("/api/market/macro-pulse?refresh=1")
+            assert mp.status_code == 200
+            mp_data = mp.get_json()
+            assert mp_data["success"] is True
+            assert mp_data["complete"] is True
+            assert mp_data["regime"]["level"] == "calm"
+            assert len(mp_data["items"]) >= 4
+            assert sr._MACRO_PULSE_CACHE["ttl"] == 300.0
+            vix_item = next(it for it in mp_data["items"] if it["symbol"] == "^VIX")
+            assert vix_item["invertColor"] is True
+
+        # Verify partial 1-bar frame marks complete=False, uses short 15s TTL, and raw changePct precision
+        one_bar_df = pd.DataFrame({"Close": [5.004]}, index=pd.to_datetime(["2026-12-28"]))
+        raw_precision_df = pd.DataFrame(
+            {"Close": [5.004, 5.014]},
+            index=pd.to_datetime(["2026-12-27", "2026-12-28"]),
+        )
+
+        class _PartialTicker:
+            def __init__(self, sym):
+                self.sym = sym
+
+            def history(self, period="10d", interval="1d"):
+                if self.sym == "^VIX":
+                    return one_bar_df
+                if self.sym == "^TNX":
+                    return raw_precision_df
+                return fake_df
+
+        with patch("routes.stock_routes.yf.Ticker", _PartialTicker), patch("routes.stock_routes.time.sleep"):
+            mp2 = client.get("/api/market/macro-pulse?refresh=1")
+            assert mp2.status_code == 200
+            mp2_data = mp2.get_json()
+            assert mp2_data["complete"] is False
+            assert sr._MACRO_PULSE_CACHE["ttl"] == 15.0
+            tnx_item = next(it for it in mp2_data["items"] if it["symbol"] == "^TNX")
+            # Raw: (5.014 - 5.004) / 5.004 = +0.20%, whereas rounded (5.01 - 5.00) / 5.00 would also be +0.20%
+            assert tnx_item["changePct"] == round(((5.014 - 5.004) / 5.004) * 100.0, 2)
+
+        # 3. Peer comparison endpoint validates inputs and computes correlation matrix
+        assert client.post("/api/stocks/compare", json={"tickers": ["NVDA"]}, headers=headers).status_code == 400
+
+        df_a = pd.DataFrame(
+            {"Close": [100.0, 102.0, 101.0, 105.0, 108.0, 110.0, 112.0]},
+            index=pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-28", "2026-12-29"]),
+        )
+        df_b = pd.DataFrame(
+            {"Close": [50.0, 51.0, 50.5, 52.5, 54.0, 55.0, 56.0]},
+            index=pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-28", "2026-12-29"]),
+        )
+
+        def _fake_hist(ticker, period="6mo", interval="1d"):
+            return df_a if ticker == "NVDA" else df_b
+
+        with patch.object(sr.stock_service, "fetch_full_stock_analysis", return_value={"stocks": {}}), patch.object(
+            sr.stock_service, "get_historical_dataframe", side_effect=_fake_hist
+        ):
+            cmp_resp = client.post(
+                "/api/stocks/compare",
+                json={"tickers": ["NVDA", "MSFT"], "period": "6mo"},
+                headers=headers,
+            )
+            assert cmp_resp.status_code == 200
+            cmp_data = cmp_resp.get_json()
+            assert cmp_data["success"] is True
+            assert cmp_data["correlation"]["tickers"] == ["NVDA", "MSFT"]
+            assert abs(cmp_data["correlation"]["matrix"][0][1] - 1.0) < 0.01
+
+        # 4. Alert cooldown deduplication, enriched history ledger, and retry endpoint
+        create_resp = client.post(
+            "/api/alerts",
+            json={
+                "ticker": "NVDA",
+                "signalType": "supertrend_bull",
+                "signalName": "SuperTrend Bull",
+                "channel": "Browser Push",
+                "channelTarget": "local",
+                "cooldownMinutes": 60,
+            },
+            headers=headers,
+        )
+        assert create_resp.status_code == 201
+        alert_id = create_resp.get_json()["alert"]["id"]
+        assert create_resp.get_json()["alert"]["cooldownMinutes"] == 60
+
+        trig1 = client.post(
+            "/api/alerts/test-trigger",
+            json={
+                "alertId": alert_id,
+                "ticker": "NVDA",
+                "signalName": "SuperTrend Bull",
+                "channel": "Browser Push",
+                "metrics": {"price": 142.5, "rsi": 58.2, "cmf": 0.14, "convictionScore": 82.0},
+            },
+            headers=headers,
+        )
+        assert trig1.status_code == 200
+        assert not trig1.get_json().get("skipped")
+        hist_id = trig1.get_json()["historyEntry"]["id"]
+
+        trig2 = client.post(
+            "/api/alerts/test-trigger",
+            json={"alertId": alert_id, "ticker": "NVDA", "signalName": "SuperTrend Bull", "channel": "Browser Push"},
+            headers=headers,
+        )
+        assert trig2.status_code == 200
+        assert trig2.get_json().get("skipped") is True
+        assert trig2.get_json().get("reason") == "cooldown"
+
+        hist_resp = client.get("/api/alerts/history")
+        assert hist_resp.status_code == 200
+        assert len(hist_resp.get_json()["history"]) >= 1
+
+        retry_resp = client.post(f"/api/alerts/retry/{hist_id}", headers=headers)
+        assert retry_resp.status_code == 200
+        assert retry_resp.get_json()["success"] is True

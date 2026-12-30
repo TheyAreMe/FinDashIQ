@@ -4,74 +4,106 @@ import math
 import os
 import re
 import time
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import requests
 from services.cache_utils import BoundedTTLCache
+from services.security_service import validate_ai_base_url
 
 
 DEFAULT_AI_PROVIDER = "gemini"
-DEFAULT_AI_MODEL = "gemini-4-hydrogen"
+DEFAULT_AI_MODEL = "gemini-helium"
+
+DEPRECATED_MODEL_MIGRATIONS = {
+    "gemini-2.5-flash": "gemini-helium",
+    "gemini-3.8-flash": "gemini-helium",
+    "gemini-3.6-flash": "gemini-helium",
+    "gemini-3.5-flash-lite": "gemini-helium",
+    "gemini-3.1-flash-lite": "gemini-helium",
+    "claude-sonnet-5-5": "claude-sonnet-5-6",
+    "claude-opus-5-5": "claude-opus-5-6",
+    "gpt-6.1-sol": "gpt-6.2-sol",
+    "gpt-6-astra": "gpt-6.3-astra",
+    "gpt-6.2-astra": "gpt-6.3-astra",
+}
+
+COPILOT_PERSONAS = {
+    "copilot": {
+        "id": "copilot",
+        "label": "Quant Copilot",
+        "description": "Balanced institutional trading assistant combining technicals, risk levels, and catalysts.",
+        "instruction": "Act as the FinDashIQ Quant Copilot: provide balanced, concise, data-grounded answers integrating technical signals, trade levels, and key catalysts.",
+    },
+    "analyst": {
+        "id": "analyst",
+        "label": "Equity Analyst",
+        "description": "Deep fundamental, valuation, earnings, and institutional narrative research lens.",
+        "instruction": "Act as a senior buy-side Equity Research Analyst: emphasize valuation multiples (P/E, Forward P/E, Market Cap), business drivers, catalyst quality, bear vs bull thesis tension, and fundamental risk/reward.",
+    },
+    "advisor": {
+        "id": "advisor",
+        "label": "Risk Advisor",
+        "description": "Capital preservation, position sizing, drawdown discipline, and downside stress tests.",
+        "instruction": "Act as a Chief Risk Officer / Portfolio Advisor: prioritize downside protection, ATR-based stop-loss invalidation, position sizing discipline, beta/volatility exposure, and bear-case drawdown scenarios.",
+    },
+    "strategist": {
+        "id": "strategist",
+        "label": "Macro Strategist",
+        "description": "Regime classification, factor alignment, cross-asset framing, and 30-day scenario odds.",
+        "instruction": "Act as a Quantitative Macro & Derivatives Strategist: frame the ticker within its trend regime, volatility squeeze dynamics, 30-day probabilistic scenarios, and tactical timing versus broad sector behavior.",
+    },
+    "signals": {
+        "id": "signals",
+        "label": "Signal Technician",
+        "description": "Pure oscillator confluence, entry/exit execution precision, and backtest validation.",
+        "instruction": "Act as a Quantitative Technical Strategist: focus sharply on multi-oscillator confluence (SuperTrend, RSI, MACD, Stochastic, CMF, VWAP), exact entry/target/stop prices, R/R asymmetry, and 6-month backtest win-rate/alpha metrics.",
+    },
+}
 
 AI_PROVIDER_CATALOG = {
     "gemini": {
         "id": "gemini",
         "name": "Google Gemini",
         "shortName": "Gemini",
+        "protocol": "gemini",
         "envVar": "GEMINI_API_KEY",
-        "defaultModel": "gemini-4-hydrogen",
-        "fallbackModels": [
-            "gemini-4-hydrogen",
-            "gemini-3.8-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-2.5-flash",
-        ],
+        "defaultModel": "gemini-helium",
+        "fallbackModels": ["gemini-helium", "gemini-4-hydrogen", "gemini-4-neon"],
         "keyPlaceholder": "AIzaSy...",
-        "keyHint": "Saved to your profile & browser session. Sent only to Google Gemini API.",
+        "keyHint": "Saved encrypted to your profile. Sent only to Google Gemini API.",
         "docsUrl": "https://aistudio.google.com/app/apikey",
         "docsLabel": "Get Key at Google AI Studio",
         "models": [
             {
-                "id": "gemini-4-hydrogen",
-                "label": "Gemini 4 Hydrogen (Fast & Recommended)",
+                "id": "gemini-helium",
+                "label": "Gemini Helium (Fast & Recommended)",
                 "tier": "Fast / Default",
-                "description": "Unified 1M context, fast everyday reasoning & free-tier friendly."
+                "description": "Unified 1M context, fast everyday reasoning with thinking levels (minimal/low/medium/high/xhigh).",
+            },
+            {
+                "id": "gemini-4-hydrogen",
+                "label": "Gemini 4 Hydrogen (Everyday Fast)",
+                "tier": "Fast / Everyday",
+                "description": "Unified 1M context, fast everyday reasoning & free-tier friendly.",
             },
             {
                 "id": "gemini-4-neon",
                 "label": "Gemini 4 Neon (Balanced Frontier — Paid Tier)",
                 "tier": "Paid Frontier",
-                "description": "Requires paid billing tier on Google AI Studio; balanced frontier reasoning."
+                "description": "Requires paid billing tier on Google AI Studio; balanced frontier reasoning.",
+            },
+            {
+                "id": "gemini-4-argon",
+                "label": "Gemini 4 Argon (Efficient Frontier — Paid Tier)",
+                "tier": "Paid Efficient Frontier",
+                "description": "Requires paid billing tier; efficient frontier and long-horizon model.",
             },
             {
                 "id": "gemini-4-carbon",
                 "label": "Gemini 4 Carbon (Flagship Reasoning — Paid Tier)",
                 "tier": "Paid Flagship",
-                "description": "Requires paid billing tier; deepest logical reasoning for complex synthesis."
-            },
-            {
-                "id": "gemini-4-argon",
-                "label": "Gemini 4 Argon (Long-Horizon Frontier — Paid Tier)",
-                "tier": "Paid Long-Horizon",
-                "description": "Requires paid billing tier; general frontier and long-horizon model."
-            },
-            {
-                "id": "gemini-3.8-flash",
-                "label": "Gemini 3.8 Flash (Fast Free-Tier Fallback)",
-                "tier": "Free Tier / Fast",
-                "description": "Active high-speed Flash model with generous Google AI Studio free-tier quota."
-            },
-            {
-                "id": "gemini-3.1-flash-lite",
-                "label": "Gemini 3.1 Flash-Lite (Ultra-Low Latency Free Tier)",
-                "tier": "Free Tier / Ultra-Fast",
-                "description": "Lowest-latency model ideal for instant Copilot Q&A and high-frequency testing."
-            },
-            {
-                "id": "gemini-2.5-flash",
-                "label": "Gemini 2.5 Flash (Stable Legacy Free Tier)",
-                "tier": "Free Tier / Stable",
-                "description": "Previous-generation Flash model retained for free-tier backwards compatibility."
+                "description": "Requires paid billing tier; deepest logical reasoning for complex synthesis.",
             },
         ],
     },
@@ -79,37 +111,38 @@ AI_PROVIDER_CATALOG = {
         "id": "anthropic",
         "name": "Anthropic Claude",
         "shortName": "Claude",
+        "protocol": "anthropic",
         "envVar": "ANTHROPIC_API_KEY",
-        "defaultModel": "claude-sonnet-5-5",
-        "fallbackModels": ["claude-sonnet-5-5", "claude-haiku-5-5"],
+        "defaultModel": "claude-sonnet-5-6",
+        "fallbackModels": ["claude-sonnet-5-6", "claude-haiku-5-5"],
         "keyPlaceholder": "sk-ant-...",
-        "keyHint": "Saved to your profile & browser session. Sent only to Anthropic API.",
+        "keyHint": "Saved encrypted to your profile. Sent only to Anthropic API.",
         "docsUrl": "https://console.anthropic.com/settings/keys",
         "docsLabel": "Get Key at Anthropic Console",
         "models": [
             {
-                "id": "claude-sonnet-5-5",
-                "label": "Claude Sonnet 5.5 (Balanced & Recommended)",
+                "id": "claude-sonnet-5-6",
+                "label": "Claude Sonnet 5.6 (Balanced & Recommended)",
                 "tier": "Balanced / Default",
-                "description": "Optimal balance of analytical depth, clarity, and speed."
+                "description": "Optimal balance of analytical depth, clarity, and speed.",
             },
             {
-                "id": "claude-haiku-5-5",
-                "label": "Claude Haiku 5.5 (Fast & Low-Latency)",
-                "tier": "Fast / Low-Latency",
-                "description": "Designed for high-volume, latency-sensitive requests."
-            },
-            {
-                "id": "claude-opus-5-5",
-                "label": "Claude Opus 5.5 (Flagship Agentic)",
+                "id": "claude-opus-5-6",
+                "label": "Claude Opus 5.6 (Flagship Agentic)",
                 "tier": "Flagship Agentic",
-                "description": "Complex knowledge work with adaptive thinking enabled."
+                "description": "Complex knowledge work with adaptive thinking enabled.",
             },
             {
                 "id": "claude-fable-5-2",
                 "label": "Claude Fable 5.2 (Frontier Deep Reasoning)",
                 "tier": "Frontier Deep Reasoning",
-                "description": "Top-tier demanding analytical and long-horizon reasoning."
+                "description": "Top-tier demanding analytical and long-horizon reasoning.",
+            },
+            {
+                "id": "claude-haiku-5-5",
+                "label": "Claude Haiku 5.5 (Fast & Low-Latency)",
+                "tier": "Fast / Low-Latency",
+                "description": "Designed for high-volume, latency-sensitive requests.",
             },
         ],
     },
@@ -117,43 +150,257 @@ AI_PROVIDER_CATALOG = {
         "id": "openai",
         "name": "OpenAI GPT",
         "shortName": "OpenAI",
+        "protocol": "openai_compat",
+        "baseUrl": "https://api.openai.com/v1",
+        "useMaxCompletionTokens": True,
         "envVar": "OPENAI_API_KEY",
-        "defaultModel": "gpt-6.1-sol",
-        "fallbackModels": ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"],
+        "defaultModel": "gpt-6.2-sol",
+        "fallbackModels": ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
         "keyPlaceholder": "sk-proj-...",
-        "keyHint": "Saved to your profile & browser session. Sent only to OpenAI API.",
+        "keyHint": "Saved encrypted to your profile. Sent only to OpenAI API.",
         "docsUrl": "https://platform.openai.com/api-keys",
         "docsLabel": "Get Key at OpenAI Platform",
         "models": [
             {
-                "id": "gpt-6.1-sol",
-                "label": "GPT-6.1 Sol (Balanced & Recommended)",
+                "id": "gpt-6.2-sol",
+                "label": "GPT-6.2 Sol (Balanced & Recommended)",
                 "tier": "Balanced / Default",
-                "description": "High-performance analysis & coding (1.05M context)."
+                "description": "High-performance analysis & coding with large context window.",
             },
             {
-                "id": "gpt-6-luna",
-                "label": "GPT-6 Luna (Fast & Cost-Effective)",
-                "tier": "Fast / Cost-Effective",
-                "description": "Lightweight model built for high-throughput tasks."
+                "id": "gpt-6.3-astra",
+                "label": "GPT-6.3 Astra (Latest Flagship Reasoning)",
+                "tier": "Latest Flagship",
+                "description": "Highest-intelligence flagship reasoning model.",
             },
             {
                 "id": "gpt-6.1-terra",
                 "label": "GPT-6.1 Terra (Mid-Tier Balanced)",
                 "tier": "Mid-Tier Balanced",
-                "description": "Balanced performance and cost-efficiency for daily workflows."
+                "description": "Balanced performance and cost-efficiency for daily workflows.",
             },
             {
-                "id": "gpt-6-astra",
-                "label": "GPT-6 Astra (Flagship Reasoning)",
-                "tier": "Flagship Reasoning",
-                "description": "Highest-intelligence GPT-6 frontier reasoning model."
+                "id": "gpt-6-luna",
+                "label": "GPT-6 Luna (Fast & Cost-Effective)",
+                "tier": "Fast / Cost-Effective",
+                "description": "Lightweight model built for high-throughput tasks.",
+            },
+        ],
+    },
+    "xai": {
+        "id": "xai",
+        "name": "xAI Grok",
+        "shortName": "Grok",
+        "protocol": "openai_compat",
+        "baseUrl": "https://api.x.ai/v1",
+        "useMaxCompletionTokens": False,
+        "envVar": "XAI_API_KEY",
+        "defaultModel": "grok-4.7",
+        "fallbackModels": ["grok-4.7", "grok-4.3"],
+        "keyPlaceholder": "xai-...",
+        "keyHint": "Saved encrypted to your profile. Sent only to xAI API.",
+        "docsUrl": "https://console.x.ai/",
+        "docsLabel": "Get Key at xAI Console",
+        "models": [
+            {
+                "id": "grok-4.7",
+                "label": "Grok 4.7 (Flagship — 500K Context)",
+                "tier": "Flagship / Default",
+                "description": "Flagship reasoning and real-time market analysis (500K context).",
             },
             {
-                "id": "gpt-6.2-astra",
-                "label": "GPT-6.2 Astra (Latest Flagship)",
+                "id": "grok-4.3",
+                "label": "Grok 4.3 (Cost-Effective — 1M Context)",
+                "tier": "Fast / 1M Context",
+                "description": "High-efficiency 1M context window for fast research queries.",
+            },
+            {
+                "id": "grok-4.20",
+                "label": "Grok 4.20 (Long-Context Reasoning — 2M)",
+                "tier": "Long Context / 2M",
+                "description": "Extended 2M context window for deep multi-document reasoning.",
+            },
+        ],
+    },
+    "deepseek": {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "shortName": "DeepSeek",
+        "protocol": "openai_compat",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "useMaxCompletionTokens": False,
+        "envVar": "DEEPSEEK_API_KEY",
+        "defaultModel": "deepseek-flash",
+        "fallbackModels": ["deepseek-flash", "deepseek-v4-pro"],
+        "keyPlaceholder": "sk-...",
+        "keyHint": "Saved encrypted to your profile. Sent only to DeepSeek API.",
+        "docsUrl": "https://platform.deepseek.com/api_keys",
+        "docsLabel": "Get Key at DeepSeek Platform",
+        "models": [
+            {
+                "id": "deepseek-flash",
+                "label": "DeepSeek V4.1 Flash (Fast Workhorse)",
+                "tier": "Fast / Default",
+                "description": "Fast, cost-efficient quantitative analysis workhorse.",
+            },
+            {
+                "id": "deepseek-v4-pro",
+                "label": "DeepSeek V4 Pro (Deep Reasoning & Coding)",
+                "tier": "Deep Reasoning",
+                "description": "High-precision reasoning and quantitative synthesis model.",
+            },
+        ],
+    },
+    "mistral": {
+        "id": "mistral",
+        "name": "Mistral AI",
+        "shortName": "Mistral",
+        "protocol": "openai_compat",
+        "baseUrl": "https://api.mistral.ai/v1",
+        "useMaxCompletionTokens": False,
+        "envVar": "MISTRAL_API_KEY",
+        "defaultModel": "mistral-5-0-flash",
+        "fallbackModels": ["mistral-5-0-flash", "mistral-5-0-nano"],
+        "keyPlaceholder": "...",
+        "keyHint": "Saved encrypted to your profile. Sent only to Mistral API.",
+        "docsUrl": "https://console.mistral.ai/api-keys/",
+        "docsLabel": "Get Key at Mistral Console",
+        "models": [
+            {
+                "id": "mistral-5-0-flash",
+                "label": "Mistral 5.0 Flash (1M Context Reasoning)",
+                "tier": "Fast / Default",
+                "description": "Fast 1M context reasoning model for institutional equity analysis.",
+            },
+            {
+                "id": "mistral-large-2512",
+                "label": "Mistral Large (Flagship Enterprise)",
+                "tier": "Flagship Enterprise",
+                "description": "Enterprise flagship model for complex financial synthesis.",
+            },
+            {
+                "id": "mistral-5-0-nano",
+                "label": "Mistral 5.0 Nano (Ultra-Fast Efficiency)",
+                "tier": "Ultra-Fast",
+                "description": "Ultra-low latency model for rapid Q&A and classification.",
+            },
+        ],
+    },
+    "groq": {
+        "id": "groq",
+        "name": "Groq",
+        "shortName": "Groq",
+        "protocol": "openai_compat",
+        "baseUrl": "https://api.groq.com/openai/v1",
+        "useMaxCompletionTokens": False,
+        "envVar": "GROQ_API_KEY",
+        "defaultModel": "qwen/qwen3.8-27b",
+        "fallbackModels": ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        "keyPlaceholder": "gsk_...",
+        "keyHint": "Saved encrypted to your profile. Sent only to Groq LPU API.",
+        "docsUrl": "https://console.groq.com/keys",
+        "docsLabel": "Get Key at Groq Console",
+        "models": [
+            {
+                "id": "qwen/qwen3.8-27b",
+                "label": "Qwen 3.8 27B (Fast LPU Default)",
+                "tier": "Fast LPU / Default",
+                "description": "Blazing-fast LPU inference for real-time Copilot Q&A.",
+            },
+            {
+                "id": "openai/gpt-oss-120b",
+                "label": "GPT-OSS 120B (Open Reasoning LPU)",
+                "tier": "Reasoning LPU",
+                "description": "Large open-weights reasoning model accelerated on Groq LPU.",
+            },
+            {
+                "id": "openai/gpt-oss-20b",
+                "label": "GPT-OSS 20B (Ultra-Fast LPU)",
+                "tier": "Ultra-Fast LPU",
+                "description": "Low-latency open-weights model for instant summaries.",
+            },
+            {
+                "id": "llama-3.3-70b-versatile",
+                "label": "Llama 3.3 70B Versatile",
+                "tier": "Versatile LPU",
+                "description": "Reliable general-purpose model on Groq hardware.",
+            },
+        ],
+    },
+    "openrouter": {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "shortName": "OpenRouter",
+        "protocol": "openai_compat",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "useMaxCompletionTokens": False,
+        "envVar": "OPENROUTER_API_KEY",
+        "defaultModel": "deepseek/deepseek-v4.1",
+        "fallbackModels": ["deepseek/deepseek-v4.1", "google/gemini-helium"],
+        "keyPlaceholder": "sk-or-v1-...",
+        "keyHint": "Saved encrypted to your profile. Sent only to OpenRouter gateway.",
+        "docsUrl": "https://openrouter.ai/keys",
+        "docsLabel": "Get Key at OpenRouter",
+        "models": [
+            {
+                "id": "deepseek/deepseek-v4.1",
+                "label": "DeepSeek V4.1 (OpenRouter Default)",
+                "tier": "Default",
+                "description": "Unified gateway default for cost-efficient deep analysis.",
+            },
+            {
+                "id": "google/gemini-helium",
+                "label": "Google Gemini Helium (via OpenRouter)",
+                "tier": "Fast / 1M Context",
+                "description": "Google Gemini Helium routed via OpenRouter.",
+            },
+            {
+                "id": "google/gemini-4-neon",
+                "label": "Google Gemini 4 Neon (via OpenRouter)",
+                "tier": "Balanced Frontier",
+                "description": "Google Gemini 4 Neon routed via OpenRouter.",
+            },
+            {
+                "id": "anthropic/claude-opus-5.6",
+                "label": "Anthropic Claude Opus 5.6 (via OpenRouter)",
+                "tier": "Flagship Agentic",
+                "description": "Anthropic Claude Opus 5.6 routed via OpenRouter.",
+            },
+            {
+                "id": "openai/gpt-6.3-astra",
+                "label": "OpenAI GPT-6.3 Astra (via OpenRouter)",
                 "tier": "Latest Flagship",
-                "description": "Latest Astra frontier model variant."
+                "description": "OpenAI GPT-6.3 Astra routed via OpenRouter.",
+            },
+        ],
+    },
+    "custom": {
+        "id": "custom",
+        "name": "Custom / Local (OpenAI-Compat)",
+        "shortName": "Custom",
+        "protocol": "openai_compat",
+        "baseUrl": "",
+        "useMaxCompletionTokens": False,
+        "requiresBaseUrl": True,
+        "envVar": "CUSTOM_OPENAI_API_KEY",
+        "defaultModel": "qwen3:32b",
+        "fallbackModels": [],
+        "keyPlaceholder": "Optional for local Ollama (or Bearer key)",
+        "keyHint": "Optional Bearer token for private or local OpenAI-compatible servers.",
+        "docsUrl": "https://ollama.com/library",
+        "docsLabel": "Browse Ollama Models",
+        "models": [
+            {
+                "id": "qwen3:32b",
+                "label": "Custom / Ollama (e.g. qwen3:32b)",
+                "tier": "Local / Custom",
+                "description": "Default Ollama / vLLM / LM Studio model identifier.",
+            },
+            {
+                "id": "llama3.3",
+                "label": "Llama 3.3 (Local / Custom)",
+                "tier": "Local / Custom",
+                "description": "Popular open-weights local deployment model.",
             },
         ],
     },
@@ -242,8 +489,35 @@ class AIService:
                 pass
 
     @staticmethod
+    def _env_allow_local_ai() -> bool:
+        return os.environ.get("ALLOW_LOCAL_AI_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def _normalize_reasoning_effort(val: str = None) -> str | None:
+        raw = str(val or "").strip().lower()
+        if raw in ("low", "medium", "high"):
+            return raw
+        return None
+
+    @staticmethod
+    def _normalize_thinking_level(val: str = None) -> str | None:
+        raw = str(val or "").strip().upper()
+        if raw in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
+            return raw
+        return None
+
+    @classmethod
+    def migrate_model_id(cls, provider: str = None, model: str = None) -> str:
+        """Migrates deprecated legacy model IDs to their latest active replacements."""
+        clean = str(model or "").strip()
+        if not clean:
+            return ""
+        migrated = DEPRECATED_MODEL_MIGRATIONS.get(clean) or DEPRECATED_MODEL_MIGRATIONS.get(clean.lower())
+        return migrated or clean
+
+    @staticmethod
     def normalize_provider(provider: str = None, model: str = None) -> str:
-        """Resolves a canonical provider key ('gemini', 'anthropic', 'openai')."""
+        """Resolves a canonical provider key across all 9 supported AI providers."""
         p = str(provider or "").strip().lower()
         if p in ("gemini", "google", "google-gemini"):
             return "gemini"
@@ -251,8 +525,30 @@ class AIService:
             return "anthropic"
         if p in ("openai", "gpt"):
             return "openai"
+        if p in ("xai", "grok", "x-ai"):
+            return "xai"
+        if p in ("deepseek",):
+            return "deepseek"
+        if p in ("mistral", "mistralai"):
+            return "mistral"
+        if p in ("groq",):
+            return "groq"
+        if p in ("openrouter", "open-router"):
+            return "openrouter"
+        if p in ("custom", "ollama", "lmstudio", "local", "openai-compatible", "openai_compat"):
+            return "custom"
 
         m = str(model or "").strip().lower()
+        if m.startswith(("anthropic/", "openai/", "google/", "deepseek/")):
+            return "openrouter"
+        if m.startswith("grok-"):
+            return "xai"
+        if m.startswith("deepseek-"):
+            return "deepseek"
+        if m.startswith("mistral-"):
+            return "mistral"
+        if m.startswith("gemini-"):
+            return "gemini"
         if m.startswith("claude"):
             return "anthropic"
         if m.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
@@ -266,7 +562,7 @@ class AIService:
 
     @classmethod
     def get_provider_catalog(cls) -> dict:
-        """Returns supported provider metadata and server env-key availability flags."""
+        """Returns supported provider metadata, deprecated migrations, personas, and server env-key status."""
         server_keys = {}
         for pid, cfg in AI_PROVIDER_CATALOG.items():
             env_var = cfg.get("envVar", "")
@@ -276,6 +572,12 @@ class AIService:
             "defaultModel": DEFAULT_AI_MODEL,
             "providers": AI_PROVIDER_CATALOG,
             "serverKeysConfigured": server_keys,
+            "deprecatedMigrations": dict(DEPRECATED_MODEL_MIGRATIONS),
+            "allowLocalEndpoints": cls._env_allow_local_ai(),
+            "personas": {
+                pid: {"id": p["id"], "label": p["label"], "description": p["description"]}
+                for pid, p in COPILOT_PERSONAS.items()
+            },
         }
 
     @classmethod
@@ -303,13 +605,13 @@ class AIService:
     ) -> tuple[str, str, str]:
         """Finds an available (provider, api_key, model) tuple starting with the preferred provider."""
         pref = cls.normalize_provider(preferred_provider, model)
-        target_model = (model or "").strip() or cls.get_default_model(pref)
+        target_model = cls.migrate_model_id(pref, (model or "").strip() or cls.get_default_model(pref))
 
         key = cls.resolve_api_key(pref, api_key=api_key, api_keys=api_keys)
         if len(key) > 6:
             return pref, key, target_model
 
-        for pid in ("gemini", "anthropic", "openai"):
+        for pid in AI_PROVIDER_CATALOG.keys():
             if pid == pref:
                 continue
             cand_key = cls.resolve_api_key(pid, api_keys=api_keys)
@@ -364,12 +666,16 @@ class AIService:
         reasoning_effort: str = None,
         chat_history: list = None,
         stream: bool = False,
+        custom_base_url: str = None,
     ) -> tuple[str, dict, dict]:
-        """Builds (url, headers, payload) for Gemini, Anthropic, or OpenAI REST calls."""
+        """Builds (url, headers, payload) for Gemini, Anthropic, or any OpenAI-compatible provider."""
+        clean_provider = AIService.normalize_provider(provider, model)
         clean_key = str(api_key or "").strip()
         history = AIService._sanitize_chat_history(chat_history)
+        cfg = AI_PROVIDER_CATALOG.get(clean_provider, {})
+        protocol = cfg.get("protocol", "gemini")
 
-        if provider == "anthropic":
+        if protocol == "anthropic":
             url = "https://api.anthropic.com/v1/messages"
             headers = {
                 "x-api-key": clean_key,
@@ -400,12 +706,22 @@ class AIService:
                 payload["stream"] = True
             return url, headers, payload
 
-        if provider == "openai":
-            url = "https://api.openai.com/v1/chat/completions"
+        if protocol == "openai_compat":
+            base_url = (
+                str(custom_base_url or "").strip().rstrip("/")
+                if clean_provider == "custom"
+                else str(cfg.get("baseUrl") or "https://api.openai.com/v1").rstrip("/")
+            )
+            url = f"{base_url}/chat/completions"
             headers = {
-                "Authorization": f"Bearer {clean_key}",
                 "Content-Type": "application/json",
             }
+            if clean_key:
+                headers["Authorization"] = f"Bearer {clean_key}"
+            if clean_provider == "openrouter":
+                headers["HTTP-Referer"] = os.environ.get("OPENROUTER_REFERER", "https://findashiq.local")
+                headers["X-Title"] = "FinDashIQ"
+
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
@@ -416,10 +732,15 @@ class AIService:
             payload = {
                 "model": model,
                 "messages": messages,
-                "max_completion_tokens": max_tokens,
             }
-            if reasoning_effort:
-                payload["reasoning_effort"] = reasoning_effort
+            if cfg.get("useMaxCompletionTokens"):
+                payload["max_completion_tokens"] = max_tokens
+            else:
+                payload["max_tokens"] = max_tokens
+
+            norm_effort = AIService._normalize_reasoning_effort(reasoning_effort)
+            if norm_effort and clean_provider in ("openai", "xai", "mistral"):
+                payload["reasoning_effort"] = norm_effort
             if stream:
                 payload["stream"] = True
             return url, headers, payload
@@ -433,9 +754,10 @@ class AIService:
             "x-goog-api-key": clean_key,
         }
         gen_config = {"maxOutputTokens": max_tokens}
-        if model.startswith("gemini-4"):
-            if thinking_level:
-                gen_config["thinkingConfig"] = {"thinkingLevel": str(thinking_level).strip().upper()}
+        if model.startswith(("gemini-4", "gemini-helium")):
+            norm_tl = AIService._normalize_thinking_level(thinking_level)
+            if norm_tl:
+                gen_config["thinkingConfig"] = {"thinkingLevel": norm_tl}
         else:
             gen_config["temperature"] = 0.2
 
@@ -458,7 +780,7 @@ class AIService:
         cls,
         prompt: str,
         api_key: str,
-        model_name: str = "gemini-4-hydrogen",
+        model_name: str = DEFAULT_AI_MODEL,
         system_prompt: str = None,
         allow_fallback: bool = True,
         timeout: int = 45,
@@ -468,14 +790,14 @@ class AIService:
     ) -> tuple[str, str, str]:
         """
         Invokes Google Gemini REST API using x-goog-api-key header authentication.
-        Supports Gemini 4 thinkingConfig and filters internal thought parts from responses.
+        Supports Gemini Helium & Gemini 4 thinkingConfig and filters internal thought parts.
         Returns tuple: (response_text, actual_model_used, error_message)
         """
         if not api_key or not str(api_key).strip():
             return "", "", "Missing Google Gemini API key."
 
         clean_key = str(api_key).strip()
-        preferred_model = (model_name or "gemini-4-hydrogen").strip()
+        preferred_model = cls.migrate_model_id("gemini", (model_name or DEFAULT_AI_MODEL).strip())
 
         candidate_models = [preferred_model]
         if allow_fallback:
@@ -549,7 +871,7 @@ class AIService:
         cls,
         prompt: str,
         api_key: str,
-        model_name: str = "claude-sonnet-5-5",
+        model_name: str = "claude-sonnet-5-6",
         system_prompt: str = None,
         allow_fallback: bool = True,
         timeout: int = 35,
@@ -565,7 +887,7 @@ class AIService:
             return "", "", "Missing Anthropic API key."
 
         clean_key = str(api_key).strip()
-        preferred_model = (model_name or "claude-sonnet-5-5").strip()
+        preferred_model = cls.migrate_model_id("anthropic", (model_name or "claude-sonnet-5-6").strip())
 
         candidate_models = [preferred_model]
         if allow_fallback:
@@ -629,28 +951,47 @@ class AIService:
         cls,
         prompt: str,
         api_key: str,
-        model_name: str = "gpt-6.1-sol",
+        model_name: str = "gpt-6.2-sol",
         system_prompt: str = None,
         allow_fallback: bool = True,
         timeout: int = 35,
         max_tokens: int = 2048,
         reasoning_effort: str = None,
         chat_history: list = None,
+        provider: str = "openai",
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> tuple[str, str, str]:
         """
-        Invokes OpenAI Chat Completions API using max_completion_tokens and omitting temperature
-        for GPT-6 reasoning compatibility.
+        Invokes OpenAI or any OpenAI-compatible Chat Completions API (xAI, DeepSeek, Mistral,
+        Groq, OpenRouter, Custom/Ollama). Uses max_completion_tokens for OpenAI and max_tokens
+        for all other OpenAI-compatible providers.
         Returns tuple: (response_text, actual_model_used, error_message)
         """
-        if not api_key or not str(api_key).strip():
-            return "", "", "Missing OpenAI API key."
+        clean_provider = cls.normalize_provider(provider, model_name)
+        provider_meta = AI_PROVIDER_CATALOG.get(clean_provider, AI_PROVIDER_CATALOG["openai"])
+        provider_name = provider_meta.get("name", clean_provider.title())
+        clean_key = str(api_key or "").strip()
+        effective_allow_local = cls._env_allow_local_ai() if allow_local is None else bool(allow_local)
 
-        clean_key = str(api_key).strip()
-        preferred_model = (model_name or "gpt-6.1-sol").strip()
+        if clean_provider == "custom":
+            clean_base_url = str(custom_base_url or "").strip().rstrip("/")
+            if not clean_base_url:
+                return "", "", "Custom Base URL is required for custom OpenAI-compatible provider."
+            ok, err_msg = validate_ai_base_url(clean_base_url, allow_local=effective_allow_local)
+            if not ok:
+                return "", "", err_msg
+        else:
+            clean_base_url = None
+            if not clean_key:
+                return "", "", f"Missing {provider_name} API key."
+
+        default_model = provider_meta.get("defaultModel", "gpt-6.2-sol")
+        preferred_model = cls.migrate_model_id(clean_provider, (model_name or default_model).strip())
 
         candidate_models = [preferred_model]
         if allow_fallback:
-            for m in AI_PROVIDER_CATALOG["openai"]["fallbackModels"]:
+            for m in provider_meta.get("fallbackModels", []):
                 if m not in candidate_models:
                     candidate_models.append(m)
 
@@ -658,7 +999,7 @@ class AIService:
 
         for model in candidate_models:
             url, headers, payload = cls._build_provider_request(
-                provider="openai",
+                provider=clean_provider,
                 model=model,
                 prompt=prompt,
                 api_key=clean_key,
@@ -667,6 +1008,7 @@ class AIService:
                 reasoning_effort=reasoning_effort,
                 chat_history=chat_history,
                 stream=False,
+                custom_base_url=clean_base_url,
             )
 
             try:
@@ -694,7 +1036,7 @@ class AIService:
                     return "", model, f"Empty response received from {model}."
 
                 err_msg = cls._extract_http_error(resp)
-                last_error = f"OpenAI API ({resp.status_code}) on {model}: {err_msg}"
+                last_error = f"{provider_name} API ({resp.status_code}) on {model}: {err_msg}"
 
                 if resp.status_code in (401, 403):
                     return "", model, last_error
@@ -703,17 +1045,17 @@ class AIService:
                     continue
                 return "", model, last_error
             except requests.exceptions.Timeout:
-                last_error = f"OpenAI Connection Timeout on {model} (server latency high)"
+                last_error = f"{provider_name} Connection Timeout on {model} (server latency high)"
                 if allow_fallback:
                     continue
                 return "", model, last_error
             except Exception as e:
-                last_error = f"OpenAI Connection Error on {model}: {str(e)}"
+                last_error = f"{provider_name} Connection Error on {model}: {str(e)}"
                 if allow_fallback:
                     continue
                 return "", model, last_error
 
-        return "", preferred_model, last_error or f"Unable to reach OpenAI API ({preferred_model})."
+        return "", preferred_model, last_error or f"Unable to reach {provider_name} API ({preferred_model})."
 
     @classmethod
     def call_llm(
@@ -729,12 +1071,16 @@ class AIService:
         thinking_level: str = None,
         reasoning_effort: str = None,
         chat_history: list = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> tuple[str, str, str]:
-        """Unified multi-provider LLM invocation router."""
+        """Unified multi-provider LLM invocation router across all 9 providers."""
         clean_provider = cls.normalize_provider(provider, model_name)
-        target_model = (model_name or "").strip() or cls.get_default_model(clean_provider)
+        raw_model = (model_name or "").strip() or cls.get_default_model(clean_provider)
+        target_model = cls.migrate_model_id(clean_provider, raw_model)
+        protocol = AI_PROVIDER_CATALOG.get(clean_provider, {}).get("protocol", "gemini")
 
-        if clean_provider == "anthropic":
+        if protocol == "anthropic":
             return cls._call_anthropic_api(
                 prompt=prompt,
                 api_key=api_key,
@@ -745,7 +1091,7 @@ class AIService:
                 max_tokens=max_tokens,
                 chat_history=chat_history,
             )
-        if clean_provider == "openai":
+        if protocol == "openai_compat":
             return cls._call_openai_api(
                 prompt=prompt,
                 api_key=api_key,
@@ -756,7 +1102,11 @@ class AIService:
                 max_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 chat_history=chat_history,
+                provider=clean_provider,
+                custom_base_url=custom_base_url,
+                allow_local=allow_local,
             )
+        effective_tl = thinking_level if thinking_level is not None else reasoning_effort
         return cls._call_gemini_api(
             prompt=prompt,
             api_key=api_key,
@@ -765,7 +1115,7 @@ class AIService:
             allow_fallback=allow_fallback,
             timeout=timeout,
             max_tokens=max_tokens,
-            thinking_level=thinking_level,
+            thinking_level=effective_tl,
             chat_history=chat_history,
         )
 
@@ -779,7 +1129,10 @@ class AIService:
         except Exception:
             return ""
 
-        if provider == "gemini":
+        clean_provider = AIService.normalize_provider(provider)
+        protocol = AI_PROVIDER_CATALOG.get(clean_provider, {}).get("protocol", "gemini")
+
+        if protocol == "gemini":
             candidates = evt.get("candidates") or []
             if not candidates:
                 return ""
@@ -791,14 +1144,14 @@ class AIService:
             ]
             return "".join(chunks)
 
-        if provider == "anthropic":
+        if protocol == "anthropic":
             if evt.get("type") == "content_block_delta":
                 delta = evt.get("delta") or {}
                 if delta.get("type") == "text_delta":
                     return str(delta.get("text") or "")
             return ""
 
-        if provider == "openai":
+        if protocol == "openai_compat":
             choices = evt.get("choices") or []
             if choices:
                 delta = choices[0].get("delta") or {}
@@ -823,17 +1176,33 @@ class AIService:
         thinking_level: str = None,
         reasoning_effort: str = None,
         chat_history: list = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ):
         """
-        Streams text deltas from Gemini, Anthropic, or OpenAI via SSE.
+        Streams text deltas from Gemini, Anthropic, or any OpenAI-compatible provider via SSE.
         Yields dict events: {'type': 'delta', 'delta': str, 'model': str} or {'type': 'error', 'error': str, 'model': str}.
         """
-        if not api_key or not str(api_key).strip():
+        clean_provider = cls.normalize_provider(provider, model_name)
+        effective_allow_local = cls._env_allow_local_ai() if allow_local is None else bool(allow_local)
+
+        clean_base_url = None
+        if clean_provider == "custom":
+            clean_base_url = str(custom_base_url or "").strip().rstrip("/")
+            if not clean_base_url:
+                yield {"type": "error", "error": "Custom Base URL is required for custom provider.", "model": ""}
+                return
+            ok, err_msg = validate_ai_base_url(clean_base_url, allow_local=effective_allow_local)
+            if not ok:
+                yield {"type": "error", "error": err_msg, "model": ""}
+                return
+        elif not api_key or not str(api_key).strip():
             yield {"type": "error", "error": "Missing API key.", "model": ""}
             return
 
-        clean_provider = cls.normalize_provider(provider, model_name)
-        preferred_model = (model_name or "").strip() or cls.get_default_model(clean_provider)
+        raw_model = (model_name or "").strip() or cls.get_default_model(clean_provider)
+        preferred_model = cls.migrate_model_id(clean_provider, raw_model)
+        effective_tl = thinking_level if thinking_level is not None else reasoning_effort
 
         candidate_models = [preferred_model]
         if allow_fallback:
@@ -850,10 +1219,11 @@ class AIService:
                 api_key=api_key,
                 system_prompt=system_prompt,
                 max_tokens=max_tokens,
-                thinking_level=thinking_level,
+                thinking_level=effective_tl,
                 reasoning_effort=reasoning_effort,
                 chat_history=chat_history,
                 stream=True,
+                custom_base_url=clean_base_url,
             )
             emitted_any = False
             try:
@@ -907,16 +1277,41 @@ class AIService:
         api_key: str,
         provider: str = DEFAULT_AI_PROVIDER,
         preferred_model: str = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> dict:
         """
-        Tests the provider API key against the preferred model and its primary fallback.
-        Returns a detailed per-model diagnostic report.
+        Tests the provider API key (or custom OpenAI-compatible base URL) against the preferred
+        model and its primary fallback. Returns a detailed per-model diagnostic report.
         """
         clean_provider = cls.normalize_provider(provider, preferred_model)
         provider_meta = AI_PROVIDER_CATALOG.get(clean_provider, AI_PROVIDER_CATALOG[DEFAULT_AI_PROVIDER])
-        target_model = (preferred_model or "").strip() or provider_meta["defaultModel"]
+        raw_model = (preferred_model or "").strip() or provider_meta["defaultModel"]
+        target_model = cls.migrate_model_id(clean_provider, raw_model)
+        effective_allow_local = cls._env_allow_local_ai() if allow_local is None else bool(allow_local)
 
-        if not api_key or not str(api_key).strip():
+        if clean_provider == "custom":
+            clean_base_url = str(custom_base_url or "").strip().rstrip("/")
+            if not clean_base_url:
+                return {
+                    "success": False,
+                    "provider": clean_provider,
+                    "error": "Custom Base URL is required for custom OpenAI-compatible provider.",
+                    "models": [],
+                    "preferredModel": target_model,
+                    "keyValid": False,
+                }
+            ok, err_msg = validate_ai_base_url(clean_base_url, allow_local=effective_allow_local)
+            if not ok:
+                return {
+                    "success": False,
+                    "provider": clean_provider,
+                    "error": err_msg,
+                    "models": [],
+                    "preferredModel": target_model,
+                    "keyValid": False,
+                }
+        elif not api_key or not str(api_key).strip():
             return {
                 "success": False,
                 "provider": clean_provider,
@@ -948,6 +1343,8 @@ class AIService:
                 max_tokens=256,
                 thinking_level="low",
                 reasoning_effort="low",
+                custom_base_url=custom_base_url,
+                allow_local=effective_allow_local,
             )
             if res_text:
                 any_success = True
@@ -1000,6 +1397,8 @@ class AIService:
                     api_key=api_key,
                     provider=clean_provider,
                     timeout=8,
+                    custom_base_url=custom_base_url,
+                    allow_local=effective_allow_local,
                 )
                 if models_probe.get("success"):
                     key_valid = True
@@ -1017,18 +1416,45 @@ class AIService:
         }
 
     @classmethod
-    def test_model_cascade(cls, api_key: str, preferred_model: str = "gemini-4-hydrogen") -> dict:
+    def test_model_cascade(cls, api_key: str, preferred_model: str = DEFAULT_AI_MODEL) -> dict:
         """Backwards-compatible Gemini diagnostic entrypoint."""
         return cls.test_provider_connection(api_key, provider="gemini", preferred_model=preferred_model)
 
     @classmethod
-    def list_provider_models(cls, api_key: str = None, provider: str = DEFAULT_AI_PROVIDER, timeout: int = 12) -> dict:
+    def list_provider_models(
+        cls,
+        api_key: str = None,
+        provider: str = DEFAULT_AI_PROVIDER,
+        timeout: int = 12,
+        custom_base_url: str = None,
+        allow_local: bool = None,
+    ) -> dict:
         """Fetches live available model IDs from the selected provider's Models endpoint."""
         clean_provider = cls.normalize_provider(provider)
         provider_meta = AI_PROVIDER_CATALOG.get(clean_provider, AI_PROVIDER_CATALOG[DEFAULT_AI_PROVIDER])
+        protocol = provider_meta.get("protocol", "gemini")
         resolved_key = cls.resolve_api_key(clean_provider, api_key=api_key)
+        effective_allow_local = cls._env_allow_local_ai() if allow_local is None else bool(allow_local)
 
-        if not resolved_key:
+        clean_base_url = None
+        if clean_provider == "custom":
+            clean_base_url = str(custom_base_url or "").strip().rstrip("/")
+            if not clean_base_url:
+                return {
+                    "success": False,
+                    "provider": clean_provider,
+                    "models": [],
+                    "error": "Provide a Custom OpenAI-Compatible Base URL first.",
+                }
+            ok, err_msg = validate_ai_base_url(clean_base_url, allow_local=effective_allow_local)
+            if not ok:
+                return {
+                    "success": False,
+                    "provider": clean_provider,
+                    "models": [],
+                    "error": err_msg,
+                }
+        elif not resolved_key:
             return {
                 "success": False,
                 "provider": clean_provider,
@@ -1038,7 +1464,7 @@ class AIService:
 
         try:
             models = []
-            if clean_provider == "gemini":
+            if protocol == "gemini":
                 resp = requests.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": resolved_key},
@@ -1062,7 +1488,7 @@ class AIService:
                         "id": mid,
                         "label": item.get("displayName") or mid,
                     })
-            elif clean_provider == "anthropic":
+            elif protocol == "anthropic":
                 resp = requests.get(
                     "https://api.anthropic.com/v1/models",
                     headers={
@@ -1085,10 +1511,17 @@ class AIService:
                             "id": mid,
                             "label": item.get("display_name") or mid,
                         })
-            elif clean_provider == "openai":
+            elif protocol == "openai_compat":
+                base_url = clean_base_url if clean_provider == "custom" else str(provider_meta.get("baseUrl") or "").rstrip("/")
+                headers = {}
+                if resolved_key:
+                    headers["Authorization"] = f"Bearer {resolved_key}"
+                if clean_provider == "openrouter":
+                    headers["HTTP-Referer"] = os.environ.get("OPENROUTER_REFERER", "https://findashiq.local")
+                    headers["X-Title"] = "FinDashIQ"
                 resp = requests.get(
-                    "https://api.openai.com/v1/models",
-                    headers={"Authorization": f"Bearer {resolved_key}"},
+                    f"{base_url}/models",
+                    headers=headers,
                     timeout=timeout,
                 )
                 if resp.status_code != 200:
@@ -1096,18 +1529,22 @@ class AIService:
                         "success": False,
                         "provider": clean_provider,
                         "models": [],
-                        "error": f"OpenAI API ({resp.status_code}): {cls._extract_http_error(resp)}",
+                        "error": f"{provider_meta['name']} API ({resp.status_code}): {cls._extract_http_error(resp)}",
                     }
                 for item in resp.json().get("data", []):
                     mid = str(item.get("id", "")).strip()
                     ml = mid.lower()
                     if not mid:
                         continue
-                    if not ml.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")):
-                        continue
-                    if any(x in ml for x in ("image", "realtime", "transcribe", "audio", "tts", "whisper", "embedding", "moderation")):
-                        continue
-                    models.append({"id": mid, "label": mid})
+                    if clean_provider == "openai":
+                        if not ml.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")):
+                            continue
+                        if any(x in ml for x in ("image", "realtime", "transcribe", "audio", "tts", "whisper", "embedding", "moderation")):
+                            continue
+                    else:
+                        if any(x in ml for x in ("embedding", "whisper", "tts", "moderation", "audio-transcribe")):
+                            continue
+                    models.append({"id": mid, "label": item.get("name") or mid})
 
             # Deduplicate preserving curated order at the top
             curated_ids = [m["id"] for m in provider_meta.get("models", [])]
@@ -1150,6 +1587,10 @@ class AIService:
         model: str = None,
         api_keys: dict = None,
         allow_llm: bool = True,
+        bypass_cache: bool = False,
+        reasoning_effort: str = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> dict:
         """
         Synthesizes recent news items into an institutional-grade Market Catalyst & Sentiment Summary.
@@ -1191,18 +1632,23 @@ class AIService:
         news_text = "\n".join(news_lines)
 
         clean_provider = self.normalize_provider(provider, model)
-        clean_model = (model or "").strip() or self.get_default_model(clean_provider)
+        clean_model = self.migrate_model_id(clean_provider, (model or "").strip() or self.get_default_model(clean_provider))
         news_hash = hashlib.sha256(news_text.encode('utf-8')).hexdigest()[:16]
 
         cache_key = f"news_summary:{ticker}:{news_hash}:{clean_provider}:{clean_model}"
-        cached_summary = self._get_cached(cache_key)
-        if cached_summary:
-            return cached_summary
+        if not bypass_cache:
+            cached_summary = self._get_cached(cache_key)
+            if cached_summary:
+                return cached_summary
 
         resolved_key = self.resolve_api_key(clean_provider, api_key=api_key, api_keys=api_keys) if allow_llm else ""
+        can_call_llm = allow_llm and (
+            (clean_provider == "custom" and bool(custom_base_url))
+            or (resolved_key and len(resolved_key.strip()) > 6)
+        )
 
-        # 1. LLM synthesis if key available
-        if allow_llm and resolved_key and len(resolved_key.strip()) > 6:
+        # 1. LLM synthesis if key (or custom endpoint) available
+        if can_call_llm:
             prompt = f"""
             You are a chief market analyst at a quantitative hedge fund.
             Analyze the following multi-source global financial news headlines and catalyst reports for {company_name} ({ticker}, Current Price: ${current_price:.2f}):
@@ -1224,6 +1670,9 @@ class AIService:
                     provider=clean_provider,
                     model_name=clean_model,
                     allow_fallback=True,
+                    reasoning_effort=reasoning_effort,
+                    custom_base_url=custom_base_url,
+                    allow_local=allow_local,
                 )
                 if llm_text and len(llm_text) > 40:
                     lower_text = llm_text.lower()
@@ -1997,15 +2446,18 @@ class AIService:
         model: str = None,
         api_keys: dict = None,
         allow_llm: bool = True,
-        force_refresh: bool = False
+        force_refresh: bool = False,
+        bypass_cache: bool = False,
+        reasoning_effort: str = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> dict:
         """
         Synthesizes a comprehensive multi-paragraph AI Investment Thesis,
         Tactical Execution Matrix, Risk/Reward profile, 30-day probabilistic scenarios,
         and News Sentiment for an individual stock.
-        Uses advanced statistical models out-of-the-box, enhanced by Gemini, Anthropic Claude,
-        or OpenAI GPT with dual-tier persistent caching.
-        Consolidates news catalysts and executive memo into at most 1 single API call per stock.
+        Uses advanced statistical models out-of-the-box, enhanced by any of the 9 supported
+        AI providers with dual-tier persistent caching and optional cache bypass.
         """
         if not timeseries and not (profile and profile.get('currentPrice')):
             return {'error': 'Insufficient market data for AI analysis.'}
@@ -2017,12 +2469,16 @@ class AIService:
         company_name = profile.get('name', ticker)
 
         clean_provider = self.normalize_provider(provider, model)
-        clean_model = (model or "").strip() or self.get_default_model(clean_provider)
+        clean_model = self.migrate_model_id(clean_provider, (model or "").strip() or self.get_default_model(clean_provider))
+        skip_cache = bool(force_refresh or bypass_cache)
 
         full_analysis_cache_key = f"full_ai_analysis:{ticker}:{clean_provider}:{clean_model}"
-        if not force_refresh:
+        if not skip_cache:
             cached_full = self._get_cached(full_analysis_cache_key)
             if cached_full and isinstance(cached_full, dict) and not cached_full.get('error'):
+                if not cached_full.get('generatedAt'):
+                    cached_full = dict(cached_full)
+                    cached_full['generatedAt'] = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
                 return cached_full
 
         atr = profile.get('atr')
@@ -2171,7 +2627,7 @@ class AIService:
 
         # 5. Persistent Disk Caching & Single-Call Multi-Provider LLM Narrative Enhancement
         cache_key = f"memo:{ticker}:{clean_provider}:{clean_model}"
-        cached_memo = self._get_cached(cache_key) if not force_refresh else None
+        cached_memo = self._get_cached(cache_key) if not skip_cache else None
         used_llm_model = ""
 
         if cached_memo:
@@ -2183,7 +2639,11 @@ class AIService:
                 used_llm_model = clean_model
         elif allow_llm:
             resolved_key = self.resolve_api_key(clean_provider, api_key=api_key, api_keys=api_keys)
-            if resolved_key and len(resolved_key.strip()) > 6:
+            can_call_llm = (
+                (clean_provider == "custom" and bool(custom_base_url))
+                or (resolved_key and len(resolved_key.strip()) > 6)
+            )
+            if can_call_llm:
                 headline_brief = "\n".join([f"- {n.get('publisher')}: {n.get('title')}" for n in (top_bull_news + top_bear_news)[:4]])
                 llm_prompt = f"""
                 You are a senior quantitative hedge fund analyst.
@@ -2208,6 +2668,8 @@ class AIService:
                 - Paragraph 3: Actionable Execution Strategy (mention entry, stop loss, targets).
                 Keep it strictly institutional, analytical, and structured.
                 """
+                eff_effort = self._normalize_reasoning_effort(reasoning_effort)
+                eff_tl = eff_effort if eff_effort else "low"
                 try:
                     llm_text, used_model, _ = self.call_llm(
                         llm_prompt,
@@ -2215,7 +2677,10 @@ class AIService:
                         provider=clean_provider,
                         model_name=clean_model,
                         allow_fallback=True,
-                        thinking_level="low",
+                        thinking_level=eff_tl,
+                        reasoning_effort=eff_effort,
+                        custom_base_url=custom_base_url,
+                        allow_local=allow_local,
                     )
                     if llm_text and len(llm_text) > 40:
                         thesis = llm_text
@@ -2225,11 +2690,13 @@ class AIService:
                     pass
 
         confluence = self.compute_technical_confluence(signals, profile)
+        generated_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
 
         res = {
             'ticker': ticker,
             'companyName': company_name,
             'isLimitedHistory': is_limited_history,
+            'generatedAt': generated_at,
             'convictionScore': conviction_score,
             'directionalBias': bias,
             'stanceColor': stance_color,
@@ -2513,8 +2980,10 @@ class AIService:
         chat_history: list = None,
         provider: str = None,
         model: str = None,
+        persona: str = "copilot",
+        reasoning_effort: str = None,
     ) -> dict:
-        """Extracts quantitative dossier, builds compact LLM prompt, and generates cache key."""
+        """Extracts quantitative dossier, builds compact LLM prompt with persona instruction, and generates cache key."""
         profile = stock_data.get('profile', {})
         signals = stock_data.get('signals', {})
         ai_data = stock_data.get('aiAnalysis', {})
@@ -2560,17 +3029,23 @@ class AIService:
         history_str = self._compress_timeseries_context(timeseries)
         sanitized_history = self._sanitize_chat_history(chat_history)
 
+        persona_key = str(persona or "copilot").strip().lower()
+        persona_cfg = COPILOT_PERSONAS.get(persona_key) or COPILOT_PERSONAS["copilot"]
+        persona_key = persona_cfg["id"]
+        eff_effort = self._normalize_reasoning_effort(reasoning_effort) or "auto"
+
         q = question.strip().lower()
         clean_provider = self.normalize_provider(provider, model)
-        target_model = (model or "").strip() or self.get_default_model(clean_provider)
+        target_model = self.migrate_model_id(clean_provider, (model or "").strip() or self.get_default_model(clean_provider))
         history_sig = hashlib.sha256(
             json.dumps(sanitized_history[-4:], sort_keys=True).encode('utf-8')
         ).hexdigest()[:8] if sanitized_history else "s0"
         q_hash = hashlib.sha256(q.encode('utf-8')).hexdigest()[:16]
-        cache_key = f"chat:{ticker}:{q_hash}:{history_sig}:{clean_provider}:{target_model}"
+        cache_key = f"chat:{ticker}:{persona_key}:{eff_effort}:{q_hash}:{history_sig}:{clean_provider}:{target_model}"
 
         prompt = f"""
-You are the FinDashIQ AI Financial Copilot, an elite quantitative hedge fund assistant.
+You are the FinDashIQ AI Financial Copilot ({persona_cfg['label']}), an elite quantitative hedge fund assistant.
+PERSONA DIRECTIVE: {persona_cfg['instruction']}
 The user is asking a specific question about {company_name} ({ticker}).
 
 COMPACT QUANTITATIVE DOSSIER FOR {ticker}:
@@ -2600,6 +3075,9 @@ INSTRUCTIONS:
         )
         return {
             "prompt": prompt,
+            "system_prompt": persona_cfg["instruction"],
+            "persona": persona_key,
+            "reasoning_effort": self._normalize_reasoning_effort(reasoning_effort),
             "quant_args": quant_args,
             "cache_key": cache_key,
             "provider": clean_provider,
@@ -2617,16 +3095,23 @@ INSTRUCTIONS:
         provider: str = None,
         model: str = None,
         api_keys: dict = None,
+        persona: str = "copilot",
+        reasoning_effort: str = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ) -> str:
         """
         Answers user questions regarding the current stock with contextual quantitative data.
-        Supports multi-turn conversation history and Google Gemini 4, Anthropic Claude, and OpenAI GPT-6
+        Supports multi-turn conversation history, personas, and all 9 AI providers
         with dual-tier caching and Built-in Quantitative Intelligence fallback.
         """
         if not stock_data:
             return f"I don't have current quantitative market data loaded for {ticker}. Please analyze the stock first."
 
-        ctx = self._prepare_copilot_context(ticker, question, stock_data, chat_history, provider, model)
+        ctx = self._prepare_copilot_context(
+            ticker, question, stock_data, chat_history, provider, model,
+            persona=persona, reasoning_effort=reasoning_effort,
+        )
         clean_provider = ctx["provider"]
         target_model = ctx["model"]
         cache_key = ctx["cache_key"]
@@ -2636,16 +3121,25 @@ INSTRUCTIONS:
             return cached_answer
 
         resolved_key = self.resolve_api_key(clean_provider, api_key=api_key, api_keys=api_keys)
-        if resolved_key and len(resolved_key.strip()) > 6:
+        can_call_llm = (
+            (clean_provider == "custom" and bool(custom_base_url))
+            or (resolved_key and len(resolved_key.strip()) > 6)
+        )
+        if can_call_llm:
+            eff_tl = ctx["reasoning_effort"] or "low"
             llm_text, used_model, llm_err = self.call_llm(
                 ctx["prompt"],
                 resolved_key,
                 provider=clean_provider,
                 model_name=target_model,
+                system_prompt=ctx["system_prompt"],
                 allow_fallback=True,
                 max_tokens=2048,
-                thinking_level="low",
+                thinking_level=eff_tl,
+                reasoning_effort=ctx["reasoning_effort"],
                 chat_history=ctx["history"],
+                custom_base_url=custom_base_url,
+                allow_local=allow_local,
             )
             provider_label = AI_PROVIDER_CATALOG.get(clean_provider, {}).get("name", clean_provider.title())
             if llm_text:
@@ -2673,6 +3167,10 @@ INSTRUCTIONS:
         provider: str = None,
         model: str = None,
         api_keys: dict = None,
+        persona: str = "copilot",
+        reasoning_effort: str = None,
+        custom_base_url: str = None,
+        allow_local: bool = None,
     ):
         """
         Generator yielding SSE payload dicts for real-time Copilot token streaming.
@@ -2684,7 +3182,10 @@ INSTRUCTIONS:
             yield {"type": "done", "answer": msg, "provider": "builtin", "model": "builtin-quant"}
             return
 
-        ctx = self._prepare_copilot_context(ticker, question, stock_data, chat_history, provider, model)
+        ctx = self._prepare_copilot_context(
+            ticker, question, stock_data, chat_history, provider, model,
+            persona=persona, reasoning_effort=reasoning_effort,
+        )
         clean_provider = ctx["provider"]
         target_model = ctx["model"]
         cache_key = ctx["cache_key"]
@@ -2697,20 +3198,29 @@ INSTRUCTIONS:
 
         resolved_key = self.resolve_api_key(clean_provider, api_key=api_key, api_keys=api_keys)
         provider_label = AI_PROVIDER_CATALOG.get(clean_provider, {}).get("name", clean_provider.title())
+        can_call_llm = (
+            (clean_provider == "custom" and bool(custom_base_url))
+            or (resolved_key and len(resolved_key.strip()) > 6)
+        )
 
-        if resolved_key and len(resolved_key.strip()) > 6:
+        if can_call_llm:
             collected = []
             used_model = target_model
             stream_error = ""
+            eff_tl = ctx["reasoning_effort"] or "low"
             for evt in self.stream_llm(
                 ctx["prompt"],
                 resolved_key,
                 provider=clean_provider,
                 model_name=target_model,
+                system_prompt=ctx["system_prompt"],
                 allow_fallback=True,
                 max_tokens=2048,
-                thinking_level="low",
+                thinking_level=eff_tl,
+                reasoning_effort=ctx["reasoning_effort"],
                 chat_history=ctx["history"],
+                custom_base_url=custom_base_url,
+                allow_local=allow_local,
             ):
                 if evt.get("type") == "delta" and evt.get("delta"):
                     used_model = evt.get("model") or used_model

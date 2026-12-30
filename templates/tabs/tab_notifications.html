@@ -177,6 +177,20 @@
                                     <div>&bull; <strong>Option C (Private Group):</strong> Type <code>auto</code> or <code>-100...</code> <em>(bot is Admin + send /test in group)</em></div>
                                 </div>
                             </div>
+
+                            <!-- U4: Alert Cooldown Selector -->
+                            <div>
+                                <label for="alertCooldownSelect" class="form-label" style="font-size: 0.75rem; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                                    <i data-lucide="clock" style="width: 13px; color: var(--accent-purple);"></i>
+                                    <span>Alert Cooldown Window</span>
+                                </label>
+                                <select id="alertCooldownSelect" class="form-select" onchange="updateAlertPreview()">
+                                    <option value="15">15 minutes</option>
+                                    <option value="60" selected>60 minutes (Default)</option>
+                                    <option value="240">4 hours (240 min)</option>
+                                    <option value="1440">24 hours (1440 min)</option>
+                                </select>
+                            </div>
                         </div>
 
                         <!-- 4. Live Alert Trigger Preview Card -->
@@ -235,6 +249,23 @@
                             <i data-lucide="trash-2" style="width: 12px;"></i> Clear Log
                         </button>
                     </div>
+                </div>
+
+                <!-- U4: Dispatch History Search & Status Filter Toolbar -->
+                <div class="alert-history-toolbar">
+                    <div class="alert-history-search-wrap">
+                        <i data-lucide="search" class="alert-history-search-icon" style="width: 13px; height: 13px;"></i>
+                        <input type="text" id="alertHistorySearch" class="alert-history-search-input"
+                            placeholder="Filter history by ticker, signal, channel..."
+                            oninput="filterAlertHistory()" aria-label="Search alert dispatch history">
+                    </div>
+                    <select id="alertHistoryStatusFilter" class="alert-history-status-select"
+                        onchange="filterAlertHistory()" aria-label="Filter dispatch history by status">
+                        <option value="all" selected>All Statuses</option>
+                        <option value="delivered">Delivered</option>
+                        <option value="failed">Failed</option>
+                        <option value="simulated">Simulated</option>
+                    </select>
                 </div>
 
                 <div id="alertHistoryLog" class="alert-history-container" style="flex: 1;">

@@ -15,11 +15,25 @@
             </div>
 
             <!-- Action Controls -->
-            <div class="bt-header-actions" style="display: flex; align-items: center; gap: 10px;">
+            <div class="bt-header-actions" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <div id="btHeaderLoadingBadge" class="bt-loading-badge" style="display: none;">
                     <div class="bt-spinner-ring"></div>
                     <span id="btHeaderLoadingText">Fetching Market Data...</span>
                 </div>
+                <button type="button" id="btnCompareAllStrategies" class="btn-toggle"
+                    onclick="compareAllBacktestStrategies()"
+                    title="Run all 8 strategies side-by-side and rank performance"
+                    style="font-size: 0.8rem; padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px;">
+                    <i data-lucide="layers" style="width: 14px; height: 14px;"></i>
+                    <span>Compare All 8 Strategies</span>
+                </button>
+                <button type="button" id="btnExportBacktestCSV" class="btn-toggle"
+                    onclick="exportBacktestTradesCSV()"
+                    title="Export all simulated trades to CSV"
+                    style="font-size: 0.8rem; padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px;">
+                    <i data-lucide="download" style="width: 14px; height: 14px;"></i>
+                    <span>Export Trades CSV</span>
+                </button>
                 <button type="button" class="btn-watchlist-add" onclick="openAddStockModal('backtest')"
                     title="Search any stock or ETF across international exchanges to backtest"
                     style="font-size: 0.8rem; padding: 7px 14px;">
@@ -195,10 +209,74 @@
             </div>
 
             <div class="score-card">
-                <span class="score-label">Sharpe &amp; Sortino Ratios</span>
+                <span class="score-label">Sharpe Ratio</span>
                 <span id="btSharpeVal" class="score-value mono" style="color: var(--accent-cyan);">0.00</span>
-                <span id="btSortinoVal" class="score-sub mono">Sortino Ratio: 0.00</span>
+                <span id="btSharpeSub" class="score-sub mono">Risk-Adjusted Return</span>
             </div>
+        </div>
+
+        <!-- Institutional Risk Metrics Row -->
+        <div class="bt-risk-metrics-row">
+            <div class="bt-risk-metric-card">
+                <span class="bt-risk-metric-label">Sortino Ratio</span>
+                <span id="btSortinoVal" class="bt-risk-metric-value mono">0.00</span>
+                <span class="bt-risk-metric-sub">Downside-adjusted return</span>
+            </div>
+            <div class="bt-risk-metric-card">
+                <span class="bt-risk-metric-label">Calmar Ratio</span>
+                <span id="btCalmarVal" class="bt-risk-metric-value mono">0.00</span>
+                <span class="bt-risk-metric-sub">Ann. return / Max DD</span>
+            </div>
+            <div class="bt-risk-metric-card">
+                <span class="bt-risk-metric-label">Profit Factor</span>
+                <span id="btProfitFactorVal" class="bt-risk-metric-value mono">0.00x</span>
+                <span class="bt-risk-metric-sub">Gross profit / Gross loss</span>
+            </div>
+            <div class="bt-risk-metric-card">
+                <span class="bt-risk-metric-label">Trade Expectancy</span>
+                <span id="btExpectancyVal" class="bt-risk-metric-value mono">$0.00</span>
+                <span class="bt-risk-metric-sub">Avg expected P&amp;L / trade</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Collapsible 8-Strategy Leaderboard Card (revealed via Compare All 8 Strategies) -->
+    <div id="btStrategyMatrixCard" class="glass-card backtest-section-card bt-strategy-matrix-card" style="display: none;">
+        <div class="card-header-styled"
+            style="padding: 0 0 14px 0; border-bottom: 1px solid var(--border-subtle); margin-bottom: 14px;">
+            <div class="card-header-title" style="font-size: 0.95rem;">
+                <i data-lucide="trophy" style="color: var(--accent-amber);"></i>
+                <span>8-Strategy Ranked Leaderboard</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span id="btStrategyMatrixMeta" class="badge-pill badge-neutral" style="font-size: 0.72rem;">All 8 Models</span>
+                <button type="button" class="btn-toggle" onclick="document.getElementById('btStrategyMatrixCard').style.display='none'"
+                    style="padding: 4px 10px; font-size: 0.72rem;" title="Collapse leaderboard">
+                    Hide
+                </button>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="benchmark-matrix-table bt-leaderboard-table">
+                <thead>
+                    <tr>
+                        <th>Rank</th>
+                        <th>Strategy</th>
+                        <th>Net Return</th>
+                        <th>Alpha</th>
+                        <th>Win Rate</th>
+                        <th>Max DD</th>
+                        <th>Sharpe</th>
+                        <th>Sortino</th>
+                        <th>Profit Factor</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="btStrategyMatrixBody">
+                    <!-- Injected dynamically -->
+                </tbody>
+            </table>
         </div>
     </div>
 
@@ -253,21 +331,31 @@
 
         <div class="chart-pane-divider"></div>
 
-        <!-- Lower Chart: Return Profile Relative to Initial Investment -->
+        <!-- Lower Chart: Return Profile Relative to Initial Investment / Underwater Drawdown -->
         <div class="chart-pane-box">
             <div class="chart-box-header">
                 <div class="chart-title">
                     <i id="btReturnTitleIcon" data-lucide="trending-up"
                         style="color: var(--accent-green, #10b981);"></i>
-                    <span>Performance Relative to Initial Investment (% Net Return)</span>
+                    <span id="btLowerChartTitle">Performance Relative to Initial Investment (% Net Return)</span>
                 </div>
-                <div class="chart-legend-custom">
-                    <span class="legend-item"><span id="btReturnLegendDot" class="indicator-dot"
-                            style="background: #10b981;"></span> Strategy (% vs Initial)</span>
-                    <span class="legend-item"><span class="indicator-dot" style="background: #64748b;"></span> Buy &amp;
-                        Hold (% vs Initial)</span>
-                    <span class="legend-item"><span class="indicator-dot"
-                            style="background: #94a3b8; border: 1px dashed #64748b;"></span> Initial Capital (0%)</span>
+                <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <div class="bt-lower-mode-toggle" role="group" aria-label="Lower chart mode">
+                        <button type="button" id="btLowerModeReturn" class="btn-toggle active"
+                            onclick="setBacktestLowerChartMode('return')"
+                            style="padding: 4px 10px; font-size: 0.72rem;">% Net Return</button>
+                        <button type="button" id="btLowerModeDrawdown" class="btn-toggle"
+                            onclick="setBacktestLowerChartMode('drawdown')"
+                            style="padding: 4px 10px; font-size: 0.72rem;">Underwater Drawdown %</button>
+                    </div>
+                    <div id="btLowerChartLegend" class="chart-legend-custom">
+                        <span class="legend-item"><span id="btReturnLegendDot" class="indicator-dot"
+                                style="background: #10b981;"></span> Strategy (% vs Initial)</span>
+                        <span class="legend-item"><span class="indicator-dot" style="background: #64748b;"></span> Buy &amp;
+                            Hold (% vs Initial)</span>
+                        <span class="legend-item"><span class="indicator-dot"
+                                style="background: #94a3b8; border: 1px dashed #64748b;"></span> Initial Capital (0%)</span>
+                    </div>
                 </div>
             </div>
             <div id="drawdownChartContainer" class="chart-canvas-box" style="min-height: 200px; position: relative;">

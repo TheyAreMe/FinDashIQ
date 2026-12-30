@@ -87,6 +87,7 @@ function setChartType(type) {
 }
 
 function toggleOverlay(indicatorKey) {
+    if (!state.overlays) state.overlays = {};
     state.overlays[indicatorKey] = !state.overlays[indicatorKey];
 
     const btnMap = {
@@ -95,12 +96,13 @@ function toggleOverlay(indicatorKey) {
         sma50: 'toggleSMA50',
         vwap: 'toggleVWAP',
         bb: 'toggleBB',
-        kc: 'toggleKC'
+        kc: 'toggleKC',
+        aiTargets: 'toggleAITargets'
     };
 
     const btn = document.getElementById(btnMap[indicatorKey]);
     if (btn) {
-        btn.classList.toggle('active', state.overlays[indicatorKey]);
+        btn.classList.toggle('active', Boolean(state.overlays[indicatorKey]));
     }
 
     const stock = state.stocksData[state.activeTicker] || state.watchlistData?.[state.activeTicker];
@@ -243,6 +245,7 @@ function switchMainTab(tabKey) {
         if (stock && stock.signals) {
             renderTechnicalSignals(stock.signals);
         }
+        seedPeerComparisonDefaults();
     }
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -316,7 +319,8 @@ async function handleAnalyze(optionsOrForce = false) {
         ? optionsOrForce
         : { forceRefresh: Boolean(optionsOrForce), cancelInFlight: Boolean(optionsOrForce) };
     const forceRefresh = Boolean(opts.forceRefresh);
-    const cancelInFlight = Boolean(opts.cancelInFlight || opts.forceRefresh);
+    const bypassAiCache = Boolean(opts.bypassAiCache);
+    const cancelInFlight = Boolean(opts.cancelInFlight || opts.forceRefresh || bypassAiCache);
 
     if (_isAnalyzing && !cancelInFlight && !forceRefresh) {
         return;
@@ -521,6 +525,7 @@ async function handleAnalyze(optionsOrForce = false) {
                 period: state.currentPeriod,
                 interval: '1d',
                 forceRefresh: forceRefresh,
+                bypassAiCache: bypassAiCache,
                 phase: 'full',
                 provider: aiCfg.provider,
                 apiKey: aiCfg.apiKey,
@@ -798,6 +803,7 @@ function renderActiveStock() {
     // 4. Update AI Financial Intelligence Panel & News Intelligence
     renderAIIntelligence(aiAnalysis);
     renderNewsIntelligence(stock);
+    seedPeerComparisonDefaults();
 
     // 5. Activate and render only the currently active subtab
     switchMainTab(state.activeMainTab || 'ai');
@@ -1151,6 +1157,15 @@ function renderAIIntelligence(ai) {
         metaBadge.textContent = meta.enhanced ? `${modelLabel}` : 'Built-in Quant';
     }
 
+    const genAtEl = document.getElementById('aiGeneratedAtLabel');
+    if (genAtEl) {
+        const genTs = ai.generatedAt || ai.aiMeta?.generatedAt || null;
+        genAtEl.textContent = formatRelativeTimestamp(genTs);
+        if (genTs) {
+            genAtEl.title = `Synthesized: ${String(genTs)}`;
+        }
+    }
+
     // 2. Executive Thesis Narrative (HTML Markdown Rendered)
     const thesisEl = document.getElementById('aiThesisText');
     if (thesisEl) {
@@ -1254,6 +1269,480 @@ function renderAIIntelligence(ai) {
         setText('scenarioBearPrice', '$--');
         setText('scenarioBearReturn', '-- Downside Exposure');
     }
+
+    updateATRPositionSizer();
+}
+
+function formatRelativeTimestamp(ts) {
+    if (!ts) return 'Quantitative snapshot';
+    let ms = null;
+    if (typeof ts === 'number' && Number.isFinite(ts)) {
+        ms = ts < 1e12 ? ts * 1000 : ts;
+    } else {
+        const parsed = Date.parse(String(ts));
+        if (!isNaN(parsed)) ms = parsed;
+    }
+    if (ms === null) return 'Synthesized recently';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return 'Synthesized just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Synthesized ${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `Synthesized ${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    return `Synthesized ${diffDay}d ago`;
+}
+
+function forceResynthesizeAI() {
+    const btn = document.getElementById('btnForceResynthesizeAI');
+    const icon = btn?.querySelector('svg, i');
+    if (icon) icon.classList.add('spin-animation');
+    if (btn) btn.disabled = true;
+    const p = handleAnalyze({ forceRefresh: true, bypassAiCache: true, cancelInFlight: true });
+    Promise.resolve(p).finally(() => {
+        if (icon) icon.classList.remove('spin-animation');
+        if (btn) btn.disabled = false;
+    });
+}
+
+function _parseNumericPrice(val) {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string') {
+        const m = val.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+        if (m) {
+            const n = parseFloat(m[0]);
+            return Number.isFinite(n) ? n : null;
+        }
+    }
+    return null;
+}
+
+function updateATRPositionSizer() {
+    const stock = state.stocksData?.[state.activeTicker] || state.watchlistData?.[state.activeTicker];
+    const profile = stock?.profile || {};
+    const ai = stock?.aiAnalysis || {};
+    const levels = ai.tradeLevels || {};
+    const instCurr = profile.currency || 'USD';
+    const baseCurr = (typeof getUserBaseCurrency === 'function') ? getUserBaseCurrency() : 'USD';
+
+    const accountInput = document.getElementById('sizerAccountSize');
+    const riskInput = document.getElementById('sizerRiskPct');
+    const accountSize = Math.max(0, parseFloat(accountInput?.value) || 10000);
+    const riskPct = Math.min(10, Math.max(0.1, parseFloat(riskInput?.value) || 1.0));
+
+    let entryLow = _parseNumericPrice(levels.entryLow);
+    let entryHigh = _parseNumericPrice(levels.entryHigh);
+    if ((entryLow === null || entryHigh === null) && typeof levels.entryZone === 'string') {
+        const parts = levels.entryZone.split(/[\–\—\-]/).map(s => _parseNumericPrice(s)).filter(n => n !== null);
+        if (parts.length >= 2) {
+            entryLow = parts[0];
+            entryHigh = parts[1];
+        } else if (parts.length === 1) {
+            entryLow = parts[0];
+            entryHigh = parts[0];
+        }
+    }
+
+    const currentPrice = _parseNumericPrice(profile.currentPrice);
+    const entryNative = (entryLow !== null && entryHigh !== null)
+        ? (entryLow + entryHigh) / 2
+        : (entryLow ?? entryHigh ?? currentPrice);
+
+    const atrNative = _parseNumericPrice(profile.atr);
+    let stopNative = _parseNumericPrice(levels.stopLoss);
+    let usedAtrFallback = false;
+    if (stopNative === null && entryNative !== null) {
+        if (atrNative !== null && atrNative > 0) {
+            stopNative = Math.max(0.01, entryNative - 1.5 * atrNative);
+            usedAtrFallback = true;
+        } else {
+            stopNative = entryNative * 0.95;
+            usedAtrFallback = true;
+        }
+    }
+
+    const fmtBase = (val) => (typeof formatPrice === 'function')
+        ? formatPrice(val, baseCurr, baseCurr)
+        : `$${Number(val || 0).toFixed(2)}`;
+
+    if (entryNative === null || stopNative === null || entryNative <= 0) {
+        setText('sizerShares', '--');
+        setText('sizerCapital', '--');
+        setText('sizerMaxLoss', '--');
+        setText('sizerR1', '--');
+        setText('sizerR2', '--');
+        setText('sizerR3', '--');
+        setText('sizerBasisLabel', 'Awaiting price levels');
+        return;
+    }
+
+    const entryBase = (typeof convertPrice === 'function') ? (convertPrice(entryNative, instCurr, baseCurr) ?? entryNative) : entryNative;
+    const stopBase = (typeof convertPrice === 'function') ? (convertPrice(stopNative, instCurr, baseCurr) ?? stopNative) : stopNative;
+    const riskPerShare = Math.abs(entryBase - stopBase);
+
+    if (!Number.isFinite(riskPerShare) || riskPerShare <= 0) {
+        setText('sizerShares', '0');
+        setText('sizerCapital', fmtBase(0));
+        setText('sizerMaxLoss', fmtBase(0));
+        setText('sizerR1', '--');
+        setText('sizerR2', '--');
+        setText('sizerR3', '--');
+        setText('sizerBasisLabel', 'Invalid stop distance');
+        return;
+    }
+
+    const riskAmt = accountSize * (riskPct / 100);
+    const rawShares = riskAmt / riskPerShare;
+    const useFractional = rawShares > 0 && rawShares < 1;
+    const shares = useFractional ? Number(rawShares.toFixed(3)) : Math.floor(rawShares);
+    const capital = shares * entryBase;
+    const actualMaxLoss = shares * riskPerShare;
+
+    const dir = stopBase <= entryBase ? 1 : -1;
+    const r1 = entryBase + dir * riskPerShare * 1;
+    const r2 = entryBase + dir * riskPerShare * 2;
+    const r3 = entryBase + dir * riskPerShare * 3;
+
+    setText('sizerShares', useFractional ? shares.toFixed(3) : shares.toLocaleString());
+    setText('sizerCapital', fmtBase(capital));
+    setText('sizerMaxLoss', fmtBase(actualMaxLoss));
+    setText('sizerR1', fmtBase(r1));
+    setText('sizerR2', fmtBase(r2));
+    setText('sizerR3', fmtBase(r3));
+    setText(
+        'sizerBasisLabel',
+        `Entry ${fmtBase(entryBase)} | Stop ${fmtBase(stopBase)}${usedAtrFallback ? ' (1.5×ATR)' : ''}`
+    );
+}
+
+const _COPILOT_PERSONA_PLACEHOLDERS = {
+    copilot: 'Ask AI Copilot about price targets, risk levels, momentum, or backtests...',
+    analyst: 'Ask Quant Analyst to dissect factor scores, momentum, volatility, and valuation...',
+    advisor: 'Ask Risk Advisor about stop-loss placement, sizing, drawdowns, and invalidation...',
+    strategist: 'Ask Macro Strategist about sector rotation, rates, catalysts, and 30-day scenarios...',
+    signals: 'Ask Signal Planner for concrete entry triggers, confirmations, and TP/SL staging...'
+};
+
+function setCopilotPersona(persona) {
+    const valid = ['copilot', 'analyst', 'advisor', 'strategist', 'signals'];
+    const clean = valid.includes(String(persona || '').toLowerCase()) ? String(persona).toLowerCase() : 'copilot';
+    state.copilotPersona = clean;
+
+    document.querySelectorAll('#copilotPersonaBar .copilot-persona-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.persona === clean);
+    });
+
+    const input = document.getElementById('copilotInput');
+    if (input && _COPILOT_PERSONA_PLACEHOLDERS[clean]) {
+        input.placeholder = _COPILOT_PERSONA_PLACEHOLDERS[clean];
+    }
+}
+
+function seedPeerComparisonDefaults() {
+    const input = document.getElementById('peerCompareInput');
+    if (!input) return;
+    const active = String(state.activeTicker || '').trim().toUpperCase();
+    if (!active) return;
+
+    const currentTokens = input.value
+        .split(',')
+        .map(t => t.trim().toUpperCase())
+        .filter(Boolean);
+
+    if (currentTokens.length > 0 && currentTokens.includes(active)) {
+        return;
+    }
+
+    const candidates = [active];
+    const watchlist = Array.isArray(state.watchlistTickers) ? state.watchlistTickers : [];
+    const fallbacks = ['MSFT', 'NVDA', 'AMD', 'AVGO', 'AAPL', 'GOOGL'];
+
+    for (const sym of [...watchlist, ...fallbacks]) {
+        const clean = String(sym || '').trim().toUpperCase();
+        if (clean && !candidates.includes(clean)) {
+            candidates.push(clean);
+        }
+        if (candidates.length >= 4) break;
+    }
+
+    input.value = candidates.join(', ');
+}
+
+function _peerCorrelationColor(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return { bg: 'transparent', color: 'var(--text-muted)' };
+    }
+    const clamped = Math.max(-1, Math.min(1, val));
+    if (clamped >= 0.999) {
+        return { bg: 'rgba(139, 92, 246, 0.22)', color: 'var(--text-primary)' };
+    }
+    if (clamped >= 0) {
+        const alpha = (0.08 + clamped * 0.42).toFixed(2);
+        return { bg: `rgba(16, 185, 129, ${alpha})`, color: clamped > 0.6 ? '#ecfdf5' : 'var(--text-primary)' };
+    }
+    const alpha = (0.08 + Math.abs(clamped) * 0.42).toFixed(2);
+    return { bg: `rgba(239, 68, 68, ${alpha})`, color: Math.abs(clamped) > 0.6 ? '#fef2f2' : 'var(--text-primary)' };
+}
+
+async function runPeerComparison() {
+    const input = document.getElementById('peerCompareInput');
+    const periodEl = document.getElementById('peerComparePeriod');
+    const statusEl = document.getElementById('peerCompareStatus');
+    const btn = document.getElementById('btnRunPeerCompare');
+    const chartContainer = document.getElementById('peerComparisonChart');
+    const corrContainer = document.getElementById('peerCorrelationTable');
+    const scoreContainer = document.getElementById('peerScorecardTable');
+
+    const raw = input?.value || '';
+    const tickers = [...new Set(
+        raw.split(',')
+            .map(t => (typeof normalizeTicker === 'function' ? normalizeTicker(t.trim().toUpperCase()) : t.trim().toUpperCase()))
+            .filter(Boolean)
+    )].slice(0, 8);
+
+    const period = periodEl?.value || '6mo';
+
+    const setStatus = (msg, kind = 'info') => {
+        if (!statusEl) return;
+        statusEl.style.display = 'block';
+        statusEl.className = `peer-compare-status ${kind}`;
+        statusEl.textContent = msg;
+    };
+
+    if (tickers.length < 2) {
+        const msg = 'Enter at least 2 comma-separated ticker symbols (e.g. NVDA, MSFT, AMD).';
+        setStatus(msg, 'warning');
+        if (typeof showToast === 'function') showToast(msg, 'warning');
+        return;
+    }
+
+    if (input) input.value = tickers.join(', ');
+    if (btn) btn.disabled = true;
+    setStatus(`Comparing ${tickers.join(', ')} over ${period.toUpperCase()}...`, 'loading');
+
+    try {
+        const res = await fetch('/api/stocks/compare', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tickers, period })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(data.error || data.message || `Peer comparison failed (HTTP ${res.status})`);
+        }
+
+        // 1. Render Normalized % Return Chart
+        await ensureApexChartsLoaded();
+        if (!state.charts) state.charts = {};
+        if (state.charts.peerCompare) {
+            try { state.charts.peerCompare.destroy(); } catch (_e) { }
+            state.charts.peerCompare = null;
+        }
+
+        const palette = ['#06b6d4', '#10b981', '#c084fc', '#f59e0b', '#3b82f6', '#ec4899', '#ef4444', '#84cc16'];
+        const rawSeries = data.normalizedSeries || data.series || data.comparison || [];
+        const apexSeries = [];
+
+        if (Array.isArray(rawSeries)) {
+            rawSeries.forEach(item => {
+                const name = String(item.ticker || item.name || '').toUpperCase();
+                const pts = item.data || item.points || item.values || [];
+                const mapped = pts.map(pt => {
+                    if (Array.isArray(pt) && pt.length >= 2) {
+                        const tx = typeof pt[0] === 'number' ? pt[0] : Date.parse(pt[0]);
+                        return { x: tx, y: Number(pt[1]) };
+                    }
+                    const tx = pt.x ?? pt.timestamp ?? Date.parse(pt.time || pt.date || '');
+                    const ty = pt.y ?? pt.returnPct ?? pt.pct ?? pt.value;
+                    return { x: tx, y: Number(ty) };
+                }).filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+                if (name && mapped.length > 0) {
+                    apexSeries.push({ name, data: mapped });
+                }
+            });
+        } else if (rawSeries && typeof rawSeries === 'object') {
+            Object.entries(rawSeries).forEach(([ticker, pts]) => {
+                if (!Array.isArray(pts)) return;
+                const mapped = pts.map(pt => {
+                    const tx = pt.x ?? pt.timestamp ?? Date.parse(pt.time || pt.date || '');
+                    const ty = pt.y ?? pt.returnPct ?? pt.pct ?? pt.value;
+                    return { x: tx, y: Number(ty) };
+                }).filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+                if (mapped.length > 0) {
+                    apexSeries.push({ name: ticker.toUpperCase(), data: mapped });
+                }
+            });
+        }
+
+        if (chartContainer) {
+            chartContainer.innerHTML = '';
+            if (apexSeries.length > 0) {
+                const themeOpts = (typeof getChartThemeDefaults === 'function')
+                    ? getChartThemeDefaults()
+                    : { themeMode: 'dark', labelColor: '#94a3b8', axisBorderColor: 'rgba(255,255,255,0.08)', gridBorderColor: 'rgba(255,255,255,0.05)', tooltipTheme: 'dark' };
+                const options = {
+                    series: apexSeries,
+                    chart: {
+                        id: 'peerComparisonChartInstance',
+                        type: 'line',
+                        height: 300,
+                        background: 'transparent',
+                        toolbar: { show: true, tools: { download: true, zoom: true, pan: true, reset: true } },
+                        animations: { enabled: false }
+                    },
+                    theme: { mode: themeOpts.themeMode },
+                    colors: palette,
+                    stroke: { width: 2.3, curve: 'smooth' },
+                    annotations: {
+                        yaxis: [{ y: 0, borderColor: 'rgba(148, 163, 184, 0.45)', strokeDashArray: 4 }]
+                    },
+                    xaxis: {
+                        type: 'datetime',
+                        labels: { style: { colors: themeOpts.labelColor, fontSize: '10px', fontFamily: 'JetBrains Mono' } },
+                        axisBorder: { color: themeOpts.axisBorderColor }
+                    },
+                    yaxis: {
+                        labels: {
+                            style: { colors: themeOpts.labelColor, fontSize: '10px', fontFamily: 'JetBrains Mono' },
+                            formatter: val => `${Number(val) > 0 ? '+' : ''}${Number(val).toFixed(1)}%`
+                        }
+                    },
+                    grid: { borderColor: themeOpts.gridBorderColor, strokeDashArray: 3 },
+                    legend: { position: 'top', labels: { colors: themeOpts.labelColor } },
+                    tooltip: {
+                        theme: themeOpts.tooltipTheme,
+                        shared: true,
+                        x: { format: 'dd MMM yyyy' },
+                        y: { formatter: val => `${Number(val) > 0 ? '+' : ''}${Number(val).toFixed(2)}%` }
+                    }
+                };
+                state.charts.peerCompare = new ApexCharts(chartContainer, options);
+                await state.charts.peerCompare.render();
+            } else {
+                chartContainer.innerHTML = '<div class="peer-empty-hint">No overlapping normalized price history returned for the selected tickers.</div>';
+            }
+        }
+
+        // 2. Render Pearson Correlation Matrix Table
+        const corrSource = data.correlationMatrix || data.correlations || data.correlation || null;
+        if (corrContainer) {
+            let labels = [];
+            let getCell = () => null;
+
+            if (corrSource && Array.isArray(corrSource.matrix) && Array.isArray(corrSource.tickers)) {
+                labels = corrSource.tickers.map(t => String(t).toUpperCase());
+                getCell = (r, c) => corrSource.matrix[r]?.[c];
+            } else if (corrSource && typeof corrSource === 'object' && !Array.isArray(corrSource)) {
+                labels = Object.keys(corrSource).map(t => String(t).toUpperCase());
+                getCell = (r, c) => {
+                    const rk = Object.keys(corrSource)[r];
+                    const ck = Object.keys(corrSource)[c];
+                    return corrSource[rk]?.[ck];
+                };
+            }
+
+            if (labels.length > 0) {
+                const headerCells = labels.map(sym => `<th>${escapeHtml(sym)}</th>`).join('');
+                const bodyRows = labels.map((rowSym, rIdx) => {
+                    const cells = labels.map((_, cIdx) => {
+                        const rawVal = getCell(rIdx, cIdx);
+                        const num = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : null;
+                        const styleObj = _peerCorrelationColor(num);
+                        return `<td class="mono peer-corr-cell" style="background: ${styleObj.bg}; color: ${styleObj.color};">${num !== null ? num.toFixed(2) : '--'}</td>`;
+                    }).join('');
+                    return `<tr><th class="mono">${escapeHtml(rowSym)}</th>${cells}</tr>`;
+                }).join('');
+                corrContainer.innerHTML = `<table class="peer-data-table peer-corr-table"><thead><tr><th></th>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+            } else {
+                corrContainer.innerHTML = '<div class="peer-empty-hint">Insufficient overlapping daily returns to calculate correlation matrix.</div>';
+            }
+        }
+
+        // 3. Render Factor Scorecard Table
+        const rawScorecard = data.scorecard || data.peers || data.summaries || data.metrics || [];
+        let rows = [];
+        if (Array.isArray(rawScorecard)) {
+            rows = rawScorecard;
+        } else if (rawScorecard && typeof rawScorecard === 'object') {
+            rows = Object.entries(rawScorecard).map(([ticker, info]) => ({ ticker, ...(info || {}) }));
+        }
+
+        if (scoreContainer) {
+            if (rows.length > 0) {
+                const baseCurr = (typeof getUserBaseCurrency === 'function') ? getUserBaseCurrency() : 'USD';
+                const rowHtml = rows.map(r => {
+                    const sym = String(r.ticker || r.symbol || '').toUpperCase();
+                    const curr = r.currency || 'USD';
+                    const priceVal = typeof r.price === 'number' ? r.price : (typeof r.currentPrice === 'number' ? r.currentPrice : null);
+                    const priceStr = (priceVal !== null && typeof formatPrice === 'function') ? formatPrice(priceVal, curr, baseCurr) : '--';
+                    const perPct = typeof r.periodReturnPct === 'number' ? r.periodReturnPct : (typeof r.periodPct === 'number' ? r.periodPct : null);
+                    const dayPct = typeof r.changePercent === 'number' ? r.changePercent : (typeof r.dayPct === 'number' ? r.dayPct : null);
+                    const peVal = r.peRatio ?? r.pe ?? null;
+                    const peStr = (typeof peVal === 'number' && Number.isFinite(peVal)) ? `${peVal.toFixed(1)}x` : '--';
+                    const mcapVal = typeof r.marketCap === 'number' ? r.marketCap : null;
+                    const mcapStr = (mcapVal !== null && typeof formatCompactPrice === 'function') ? formatCompactPrice(mcapVal, curr, baseCurr) : '--';
+                    const rsiVal = typeof r.rsi === 'number' && Number.isFinite(r.rsi) ? r.rsi.toFixed(1) : '--';
+                    const cmfVal = typeof r.cmf === 'number' && Number.isFinite(r.cmf) ? `${r.cmf > 0 ? '+' : ''}${r.cmf.toFixed(3)}` : '--';
+                    const convVal = typeof r.convictionScore === 'number' ? r.convictionScore : (typeof r.conviction === 'number' ? r.conviction : null);
+                    const convStr = convVal !== null ? `${convVal.toFixed(0)}%` : '--';
+                    const perColor = perPct === null ? 'var(--text-muted)' : (perPct >= 0 ? 'var(--accent-green)' : 'var(--accent-red)');
+                    const dayColor = dayPct === null ? 'var(--text-muted)' : (dayPct >= 0 ? 'var(--accent-green)' : 'var(--accent-red)');
+
+                    return `
+                        <tr>
+                            <td class="mono" style="font-weight: 700;">${escapeHtml(sym)}</td>
+                            <td class="mono">${escapeHtml(priceStr)}</td>
+                            <td class="mono" style="color: ${perColor}; font-weight: 700;">${perPct !== null ? `${perPct >= 0 ? '+' : ''}${perPct.toFixed(2)}%` : '--'}</td>
+                            <td class="mono" style="color: ${dayColor};">${dayPct !== null ? `${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%` : '--'}</td>
+                            <td class="mono">${escapeHtml(peStr)}</td>
+                            <td class="mono">${escapeHtml(mcapStr)}</td>
+                            <td class="mono">${escapeHtml(rsiVal)}</td>
+                            <td class="mono">${escapeHtml(cmfVal)}</td>
+                            <td class="mono">${escapeHtml(convStr)}</td>
+                        </tr>
+                    `;
+                }).join('');
+
+                scoreContainer.innerHTML = `
+                    <table class="peer-data-table peer-scorecard-table">
+                        <thead>
+                            <tr>
+                                <th>Ticker</th>
+                                <th>Price</th>
+                                <th>Period %</th>
+                                <th>1D %</th>
+                                <th>P/E</th>
+                                <th>Mkt Cap</th>
+                                <th>RSI</th>
+                                <th>CMF</th>
+                                <th>Conviction</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowHtml}</tbody>
+                    </table>`;
+            } else {
+                scoreContainer.innerHTML = '<div class="peer-empty-hint">No peer scorecard metrics returned.</div>';
+            }
+        }
+
+        const loadedCount = apexSeries.length || rows.length || tickers.length;
+        setStatus(`Compared ${loadedCount} assets over ${period.toUpperCase()} period.`, 'success');
+    } catch (err) {
+        console.error('[runPeerComparison] Error:', err);
+        setStatus(err.message || 'Unable to complete peer comparison.', 'error');
+        if (typeof showToast === 'function') showToast(err.message || 'Peer comparison failed.', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.setCopilotPersona = setCopilotPersona;
+    window.forceResynthesizeAI = forceResynthesizeAI;
+    window.updateATRPositionSizer = updateATRPositionSizer;
+    window.seedPeerComparisonDefaults = seedPeerComparisonDefaults;
+    window.runPeerComparison = runPeerComparison;
 }
 
 async function handleCopilotSubmit() {
@@ -1488,6 +1977,7 @@ async function askCopilot(question) {
     const reqPayload = {
         ticker: ticker,
         question: question,
+        persona: state.copilotPersona || 'copilot',
         stockData: stock,
         chatHistory: tickerHistory.slice(-8),
         provider: aiCfg.provider,

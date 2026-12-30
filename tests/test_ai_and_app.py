@@ -126,7 +126,7 @@ class TestAIServiceAdapters:
             )
         assert err == ""
         assert text == "FALLBACK_OK"
-        assert used_model == "gemini-4-hydrogen"
+        assert used_model == "gemini-helium"
         assert mock_post.call_count == 2
 
         resp_403 = _make_mock_response(403, {"error": {"message": "API_KEY_INVALID"}})
@@ -154,11 +154,11 @@ class TestAIServiceAdapters:
                 "Analyze MSFT",
                 "sk-ant-test-123456",
                 provider="anthropic",
-                model_name="claude-opus-5-5",
+                model_name="claude-opus-5-6",
             )
 
         assert err == ""
-        assert used_model == "claude-opus-5-5"
+        assert used_model == "claude-opus-5-6"
         assert "HIDDEN_THINKING" not in text
         assert text == "CLAUDE_SYNTHESIS_PART1\nCLAUDE_SYNTHESIS_PART2"
 
@@ -168,7 +168,7 @@ class TestAIServiceAdapters:
         assert headers["x-api-key"] == "sk-ant-test-123456"
         assert headers["anthropic-version"] == "2026-10-21"
         payload = call_args.kwargs["json"]
-        assert payload["model"] == "claude-opus-5-5"
+        assert payload["model"] == "claude-opus-5-6"
         assert "temperature" not in payload
         assert "top_p" not in payload
         assert "top_k" not in payload
@@ -178,11 +178,11 @@ class TestAIServiceAdapters:
         resp_ok = _make_mock_response(200, {"content": [{"type": "text", "text": "SONNET_OK"}]})
         with patch("services.ai_service.requests.post", side_effect=[resp_529, resp_ok]) as mock_post:
             text, used_model, err = AIService.call_llm(
-                "Hello", "sk-ant-test-123456", provider="anthropic", model_name="claude-opus-5-5"
+                "Hello", "sk-ant-test-123456", provider="anthropic", model_name="claude-opus-5-6"
             )
         assert err == ""
         assert text == "SONNET_OK"
-        assert used_model == "claude-sonnet-5-5"
+        assert used_model == "claude-sonnet-5-6"
         assert mock_post.call_count == 2
 
     def test_openai_gpt6_uses_max_completion_tokens_and_omits_temperature(self):
@@ -195,18 +195,18 @@ class TestAIServiceAdapters:
                 "Analyze AAPL",
                 "sk-proj-test-123456",
                 provider="openai",
-                model_name="gpt-6-astra",
+                model_name="gpt-6.3-astra",
             )
 
         assert err == ""
-        assert used_model == "gpt-6-astra"
+        assert used_model == "gpt-6.3-astra"
         assert text == "OPENAI_GPT6_OUTPUT"
 
         call_args = mock_post.call_args
         assert call_args.args[0] == "https://api.openai.com/v1/chat/completions"
         assert call_args.kwargs["headers"]["Authorization"] == "Bearer sk-proj-test-123456"
         payload = call_args.kwargs["json"]
-        assert payload["model"] == "gpt-6-astra"
+        assert payload["model"] == "gpt-6.3-astra"
         assert "max_completion_tokens" in payload
         assert "max_tokens" not in payload
         assert "temperature" not in payload
@@ -216,11 +216,11 @@ class TestAIServiceAdapters:
         resp_ok = _make_mock_response(200, {"choices": [{"message": {"content": "SOL_OK"}}]})
         with patch("services.ai_service.requests.post", side_effect=[resp_429, resp_ok]) as mock_post:
             text, used_model, err = AIService.call_llm(
-                "Hello", "sk-proj-test-123456", provider="openai", model_name="gpt-6-astra"
+                "Hello", "sk-proj-test-123456", provider="openai", model_name="gpt-6.3-astra"
             )
         assert err == ""
         assert text == "SOL_OK"
-        assert used_model == "gpt-6.1-sol"
+        assert used_model == "gpt-6.2-sol"
         assert mock_post.call_count == 2
 
     def test_gemini_diagnostic_cascade_quota_zero_timeout_and_key_valid(self):
@@ -238,7 +238,7 @@ class TestAIServiceAdapters:
         assert mock_post.call_args.kwargs["timeout"] >= 30
         assert mock_post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"] >= 256
 
-        # 2. Cascade: gemini-4-neon quota_zero -> gemini-4-hydrogen timeout -> gemini-3.8-flash online
+        # 2. Cascade: gemini-4-neon quota_zero -> gemini-helium timeout -> gemini-4-hydrogen online
         quota_zero_resp = _make_mock_response(
             429,
             {"error": {"message": "Quota exceeded for quota metric, limit: 0, free_tier requests"}},
@@ -249,7 +249,7 @@ class TestAIServiceAdapters:
         ) as mock_post_cascade:
             rep2 = AIService.test_provider_connection("AIzaTest1234", provider="gemini", preferred_model="gemini-4-neon")
         assert rep2["success"] is True
-        assert [m["model"] for m in rep2["models"]] == ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+        assert [m["model"] for m in rep2["models"]] == ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"]
         assert [m["status"] for m in rep2["models"]] == ["quota_zero", "timeout", "online"]
         assert mock_post_cascade.call_count == 3
 
@@ -340,7 +340,7 @@ class TestCachingAndFallback:
             stock_data={"profile": profile, "signals": signals, "aiAnalysis": res, "timeseries": timeseries},
             api_key="",
             provider="anthropic",
-            model="claude-sonnet-5-5",
+            model="claude-sonnet-5-6",
         )
         assert "NVDA" in answer
 
@@ -354,18 +354,18 @@ class TestCachingAndFallback:
         with patch("services.ai_service.requests.post", return_value=mock_claude):
             res_c = svc.generate_ai_analysis(
                 profile, timeseries, signals, news=news,
-                api_key="sk-ant-key-1234", provider="anthropic", model="claude-sonnet-5-5"
+                api_key="sk-ant-key-1234", provider="anthropic", model="claude-sonnet-5-6"
             )
         with patch("services.ai_service.requests.post", return_value=mock_openai):
             res_o = svc.generate_ai_analysis(
                 profile, timeseries, signals, news=news,
-                api_key="sk-proj-key-1234", provider="openai", model="gpt-6.1-sol"
+                api_key="sk-proj-key-1234", provider="openai", model="gpt-6.2-sol"
             )
 
         assert res_c["executiveThesis"].startswith("CLAUDE_MEMO")
         assert res_o["executiveThesis"].startswith("OPENAI_MEMO")
-        assert svc._get_cached("full_ai_analysis:NVDA:anthropic:claude-sonnet-5-5") is not None
-        assert svc._get_cached("full_ai_analysis:NVDA:openai:gpt-6.1-sol") is not None
+        assert svc._get_cached("full_ai_analysis:NVDA:anthropic:claude-sonnet-5-6") is not None
+        assert svc._get_cached("full_ai_analysis:NVDA:openai:gpt-6.2-sol") is not None
 
     def test_legacy_ai_settings_normalization(self):
         legacy = {"apiKey": "AIzaTest123", "model": "gemini-3.7-flash"}
@@ -377,9 +377,132 @@ class TestCachingAndFallback:
 
         switched = normalize_ai_settings({"provider": "anthropic", "model": "claude-sonnet-5-5", "apiKey": "sk-ant-9"}, existing=norm)
         assert switched["provider"] == "anthropic"
+        assert switched["model"] == "claude-sonnet-5-6"
         assert switched["apiKey"] == "sk-ant-9"
         assert switched["apiKeys"]["gemini"] == "AIzaTest123"
         assert switched["apiKeys"]["anthropic"] == "sk-ant-9"
+
+    def test_deprecated_model_migrations_and_catalog(self):
+        from services.ai_service import DEPRECATED_MODEL_MIGRATIONS
+
+        assert AIService.migrate_model_id("gemini", "gemini-2.5-flash") == "gemini-helium"
+        assert AIService.migrate_model_id("gemini", "gemini-3.8-flash") == "gemini-helium"
+        assert AIService.migrate_model_id("gemini", "gemini-3.1-flash-lite") == "gemini-helium"
+        assert AIService.migrate_model_id("anthropic", "claude-sonnet-5-5") == "claude-sonnet-5-6"
+        assert AIService.migrate_model_id("anthropic", "claude-opus-5-5") == "claude-opus-5-6"
+        assert AIService.migrate_model_id("openai", "gpt-6.1-sol") == "gpt-6.2-sol"
+        assert AIService.migrate_model_id("openai", "gpt-6-astra") == "gpt-6.3-astra"
+        assert AIService.migrate_model_id("openai", "gpt-6.2-astra") == "gpt-6.3-astra"
+        assert set(DEPRECATED_MODEL_MIGRATIONS.keys()) >= {
+            "gemini-2.5-flash", "gemini-3.8-flash", "claude-sonnet-5-5", "gpt-6.1-sol", "gpt-6.2-astra"
+        }
+
+        norm = normalize_ai_settings({"provider": "gemini", "model": "gemini-3.8-flash", "reasoningEffort": "high"})
+        assert norm["model"] == "gemini-helium"
+        assert norm["reasoningEffort"] == "high"
+
+    def test_openai_compat_routing_all_new_providers(self):
+        ok_resp = _make_mock_response(200, {"choices": [{"message": {"content": "COMPAT_OK"}}]})
+        cases = [
+            ("xai", "xai-key-1234", "grok-4.7", "https://api.x.ai/v1/chat/completions", "high", None, False),
+            ("deepseek", "sk-ds-1234", "deepseek-flash", "https://api.deepseek.com/v1/chat/completions", None, None, False),
+            ("mistral", "mist-1234", "mistral-5-0-flash", "https://api.mistral.ai/v1/chat/completions", "medium", None, False),
+            ("groq", "gsk_1234", "qwen/qwen3.8-27b", "https://api.groq.com/openai/v1/chat/completions", None, None, False),
+            ("openrouter", "sk-or-v1-1234", "deepseek/deepseek-v4.1", "https://openrouter.ai/api/v1/chat/completions", None, None, False),
+            ("custom", "", "qwen3:32b", "http://localhost:11434/v1/chat/completions", None, "http://localhost:11434/v1", True),
+        ]
+        for prov, key, model, expected_url, effort, base_url, allow_local in cases:
+            with patch("services.ai_service.requests.post", return_value=ok_resp) as mock_post:
+                text, used_model, err = AIService.call_llm(
+                    "Analyze NVDA",
+                    key,
+                    provider=prov,
+                    model_name=model,
+                    reasoning_effort=effort,
+                    custom_base_url=base_url,
+                    allow_local=allow_local,
+                )
+            assert err == "", f"Failed for {prov}: {err}"
+            assert text == "COMPAT_OK"
+            assert used_model == model
+            call_args = mock_post.call_args
+            assert call_args.args[0] == expected_url
+            payload = call_args.kwargs["json"]
+            assert "max_tokens" in payload
+            assert "max_completion_tokens" not in payload
+            if effort:
+                assert payload["reasoning_effort"] == effort
+            if prov == "openrouter":
+                assert call_args.kwargs["headers"]["X-Title"] == "FinDashIQ"
+                assert "HTTP-Referer" in call_args.kwargs["headers"]
+            if prov == "custom":
+                assert "Authorization" not in call_args.kwargs["headers"]
+
+    def test_validate_ai_base_url_ssrf_protection(self):
+        from services.security_service import validate_ai_base_url
+
+        assert validate_ai_base_url("")[0] is False
+        assert validate_ai_base_url("ftp://example.com/v1")[0] is False
+        assert validate_ai_base_url("https://user:pass@example.com/v1")[0] is False
+        assert validate_ai_base_url("http://api.example.com/v1", allow_local=False)[0] is False
+        assert validate_ai_base_url("http://localhost:11434/v1", allow_local=False)[0] is False
+        assert validate_ai_base_url("http://127.0.0.1:11434/v1", allow_local=False)[0] is False
+        assert validate_ai_base_url("https://169.254.169.254/latest/meta-data", allow_local=False)[0] is False
+        assert validate_ai_base_url("https://10.0.0.5/v1", allow_local=True)[0] is False
+        assert validate_ai_base_url("https://192.168.1.10/v1", allow_local=True)[0] is False
+
+        assert validate_ai_base_url("http://localhost:11434/v1", allow_local=True) == (True, "")
+        assert validate_ai_base_url("http://127.0.0.1:11434/v1/", allow_local=True) == (True, "")
+        assert validate_ai_base_url("http://[::1]:11434/v1", allow_local=True) == (True, "")
+
+    def test_copilot_personas_and_bypass_cache_generated_at(self, tmp_path):
+        from services.ai_service import COPILOT_PERSONAS
+
+        assert set(COPILOT_PERSONAS.keys()) == {"copilot", "analyst", "advisor", "strategist", "signals"}
+        svc = AIService(cache_dir=str(tmp_path))
+        profile, timeseries, signals, news = _sample_stock_inputs()
+
+        resp1 = _make_mock_response(200, {"candidates": [{"content": {"parts": [{"text": "FIRST_MEMO " + ("a" * 50)}]}}]})
+        resp2 = _make_mock_response(200, {"candidates": [{"content": {"parts": [{"text": "SECOND_MEMO " + ("b" * 50)}]}}]})
+        with patch("services.ai_service.requests.post", side_effect=[resp1, resp2]) as mock_post:
+            r1 = svc.generate_ai_analysis(
+                profile, timeseries, signals, news=news,
+                api_key="AIzaKey1234", provider="gemini", model="gemini-helium",
+            )
+            assert r1["generatedAt"].endswith("Z")
+            assert r1["executiveThesis"].startswith("FIRST_MEMO")
+            assert mock_post.call_count == 1
+
+            r_cached = svc.generate_ai_analysis(
+                profile, timeseries, signals, news=news,
+                api_key="AIzaKey1234", provider="gemini", model="gemini-helium",
+            )
+            assert r_cached["executiveThesis"].startswith("FIRST_MEMO")
+            assert mock_post.call_count == 1
+
+            r_fresh = svc.generate_ai_analysis(
+                profile, timeseries, signals, news=news,
+                api_key="AIzaKey1234", provider="gemini", model="gemini-helium",
+                bypass_cache=True,
+            )
+            assert r_fresh["executiveThesis"].startswith("SECOND_MEMO")
+            assert r_fresh["generatedAt"].endswith("Z")
+            assert mock_post.call_count == 2
+
+        ok_chat = _make_mock_response(200, {"candidates": [{"content": {"parts": [{"text": "RISK_RESPONSE"}]}}]})
+        with patch("services.ai_service.requests.post", return_value=ok_chat) as mock_chat:
+            ans = svc.ask_copilot(
+                ticker="NVDA",
+                question="Assess risk",
+                stock_data={"profile": profile, "signals": signals, "aiAnalysis": r_fresh, "timeseries": timeseries},
+                api_key="AIzaKey1234",
+                provider="gemini",
+                model="gemini-helium",
+                persona="advisor",
+            )
+        assert "RISK_RESPONSE" in ans
+        sys_txt = mock_chat.call_args.kwargs["json"]["systemInstruction"]["parts"][0]["text"]
+        assert "Risk" in sys_txt
 
 
 class TestFlaskEndpoints:
@@ -389,8 +512,8 @@ class TestFlaskEndpoints:
         home = client.get("/")
         assert home.status_code == 200
         html = home.get_data(as_text=True)
-        assert "lucide@1.77.0" in html
-        assert "apexcharts@8.9.1" not in html
+        assert "lucide@1.97.0" in html
+        assert "apexcharts@8.10.2" not in html
         assert "integrity=\"sha384-" in html
         assert "dist/app.bundle.min.js" in html
         assert "dist/style.min.css" in html
@@ -401,20 +524,27 @@ class TestFlaskEndpoints:
 
         with open("static/js/modules/backtest/backtest_engine.js", "r", encoding="utf-8") as f:
             bt_js = f.read()
-        assert "apexcharts@8.9.1" in bt_js
-        assert "sha384-NMzs+HvEnYQxcfWzTfKMJdncu8Hl66AUsbR9Lj+7oRso0Li/Aa5I4OpzHMyesaue" in bt_js
+        assert "apexcharts@8.10.2" in bt_js
+        assert "sha384-mp9eyDKes5DLPKVHJH19q2dLBz04F6s92W+NqH1HNtvMrWaCg4+wkn5VBp0ShP/L" in bt_js
 
         cat_resp = client.get("/api/ai/catalog")
         assert cat_resp.status_code == 200
         cat = cat_resp.get_json()
         assert cat["success"] is True
-        assert set(cat["providers"].keys()) == {"gemini", "anthropic", "openai"}
+        assert cat["defaultProvider"] == "gemini"
+        assert cat["defaultModel"] == "gemini-helium"
+        assert set(cat["providers"].keys()) == {
+            "gemini", "anthropic", "openai", "xai", "deepseek", "mistral", "groq", "openrouter", "custom"
+        }
         gemini_ids = [m["id"] for m in cat["providers"]["gemini"]["models"]]
         claude_ids = [m["id"] for m in cat["providers"]["anthropic"]["models"]]
         openai_ids = [m["id"] for m in cat["providers"]["openai"]["models"]]
-        assert "gemini-4-hydrogen" in gemini_ids and "gemini-4-neon" in gemini_ids
-        assert "claude-sonnet-5-5" in claude_ids and "claude-opus-5-5" in claude_ids
-        assert "gpt-6.1-sol" in openai_ids and "gpt-6-astra" in openai_ids
+        assert "gemini-helium" in gemini_ids and "gemini-4-hydrogen" in gemini_ids and "gemini-4-neon" in gemini_ids
+        assert "gemini-2.5-flash" not in gemini_ids and "gemini-3.8-flash" not in gemini_ids
+        assert "claude-sonnet-5-6" in claude_ids and "claude-opus-5-6" in claude_ids
+        assert "gpt-6.2-sol" in openai_ids and "gpt-6.3-astra" in openai_ids
+        assert "deprecatedMigrations" in cat
+        assert "allowLocalEndpoints" in cat
 
     def test_test_ai_legacy_alias_and_models_and_chat(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ai_service, "cache_dir", str(tmp_path))
@@ -447,7 +577,7 @@ class TestFlaskEndpoints:
         # 2. /api/ai/models
         live_openai = _make_mock_response(
             200,
-            {"data": [{"id": "gpt-6.1-sol"}, {"id": "gpt-6-luna"}, {"id": "text-embedding-3-large"}]},
+            {"data": [{"id": "gpt-6.2-sol"}, {"id": "gpt-6-luna"}, {"id": "text-embedding-3-large"}]},
         )
         with patch("services.ai_service.requests.get", return_value=live_openai):
             rm = client.post(
@@ -459,7 +589,7 @@ class TestFlaskEndpoints:
         mdata = rm.get_json()
         assert mdata["success"] is True
         returned_ids = [m["id"] for m in mdata["models"]]
-        assert "gpt-6.1-sol" in returned_ids
+        assert "gpt-6.2-sol" in returned_ids
         assert "text-embedding-3-large" not in returned_ids
 
         # 3. /api/ai-chat with Anthropic & empty-question validation
@@ -479,8 +609,9 @@ class TestFlaskEndpoints:
                     "ticker": "NVDA",
                     "question": "What is the outlook?",
                     "provider": "anthropic",
-                    "model": "claude-sonnet-5-5",
+                    "model": "claude-sonnet-5-6",
                     "apiKey": "sk-ant-test-1234",
+                    "persona": "analyst",
                     "stockData": {"profile": profile, "signals": signals, "timeseries": timeseries},
                 },
                 headers=csrf_headers,
@@ -488,8 +619,32 @@ class TestFlaskEndpoints:
         assert chat_resp.status_code == 200
         cdata = chat_resp.get_json()
         assert cdata["success"] is True
+        assert cdata["persona"] == "analyst"
         assert "Bullish setup at $140." in cdata["answer"]
         assert "Anthropic Claude" in cdata["answer"]
+
+        # 4. /api/auth/update-ai-settings validates customBaseUrl and persists reasoningEffort
+        bad_url_resp = client.post(
+            "/api/auth/update-ai-settings",
+            json={"provider": "custom", "customBaseUrl": "https://169.254.169.254/latest"},
+            headers=csrf_headers,
+        )
+        assert bad_url_resp.status_code == 400
+
+        good_url_resp = client.post(
+            "/api/auth/update-ai-settings",
+            json={
+                "provider": "custom",
+                "model": "qwen3:32b",
+                "reasoningEffort": "high",
+                "customBaseUrl": "http://localhost:11434/v1/",
+            },
+            headers=csrf_headers,
+        )
+        assert good_url_resp.status_code == 200
+        ai_cfg = good_url_resp.get_json()["user"]["aiSettings"]
+        assert ai_cfg["reasoningEffort"] == "high"
+        assert ai_cfg["customBaseUrl"] == "http://localhost:11434/v1"
 
     def test_newly_listed_ipo_two_bar_stock_analysis(self, tmp_path, monkeypatch):
         import pandas as pd

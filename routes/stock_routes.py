@@ -4,7 +4,10 @@ import io
 import json
 import re
 import threading
-from datetime import datetime
+import time
+from datetime import datetime, timezone
+import pandas as pd
+import yfinance as yf
 from flask import Blueprint, Response, jsonify, request, session
 from services.stock_service import stock_service, normalize_ticker, sanitize_for_json
 from services.currency_service import currency_service
@@ -16,6 +19,20 @@ from routes.helpers import (
 )
 
 stock_bp = Blueprint('stock', __name__)
+
+_MACRO_PULSE_CACHE = {'ts': 0.0, 'ttl': 300.0, 'payload': None}
+_MACRO_PULSE_LOCK = threading.Lock()
+_MACRO_PULSE_FETCH_LOCK = threading.Lock()
+_MACRO_PULSE_TTL_SECONDS = 300.0
+_MACRO_PULSE_PARTIAL_TTL_SECONDS = 15.0
+_MACRO_PULSE_SYMBOLS = [
+    {'symbol': 'SPY', 'label': 'S&P 500', 'unit': '$', 'invertColor': False},
+    {'symbol': 'QQQ', 'label': 'NASDAQ', 'unit': '$', 'invertColor': False},
+    {'symbol': '^VIX', 'label': 'VIX', 'unit': '', 'invertColor': True},
+    {'symbol': '^TNX', 'label': '10Y Yield', 'unit': '%', 'invertColor': False},
+    {'symbol': 'GC=F', 'label': 'Gold', 'unit': '$', 'invertColor': False},
+    {'symbol': 'BTC-USD', 'label': 'Bitcoin', 'unit': '$', 'invertColor': False},
+]
 
 
 def get_current_user_data():
@@ -239,10 +256,13 @@ def api_analyze():
 
     period = data.get('period', '6mo')
     interval = data.get('interval', '1d')
-    force_refresh = data.get('forceRefresh', False)
+    force_refresh = bool(data.get('forceRefresh', False))
+    bypass_ai_cache = bool(data.get('bypassAiCache', False))
     phase = str(data.get('phase', 'full')).strip().lower()
     include_timeseries = bool(data.get('includeTimeseries', False))
     user_ai = get_decrypted_user_ai_settings(user)
+    reasoning_effort = data.get('reasoningEffort') or user_ai.get('reasoningEffort')
+    custom_base_url = data.get('customBaseUrl') or user_ai.get('customBaseUrl')
 
     raw_model = str(data.get('model') or user_ai.get('customModel') or user_ai.get('model') or '').strip()
     provider = ai_service.normalize_provider(data.get('provider') or user_ai.get('provider'), raw_model)
@@ -347,10 +367,10 @@ def api_analyze():
             backtests = sdata.get('backtests', {})
 
             cached_memo_key = f"memo:{ticker}:{provider}:{model}"
-            is_cached = bool(ai_service._get_cached(cached_memo_key))
+            is_cached = bool(ai_service._get_cached(cached_memo_key)) and not bypass_ai_cache
             item_allow_llm = allow_batch_llm or is_cached or is_single_stock
 
-            if not force_refresh and sdata.get('aiAnalysis') and not sdata['aiAnalysis'].get('error'):
+            if not force_refresh and not bypass_ai_cache and sdata.get('aiAnalysis') and not sdata['aiAnalysis'].get('error'):
                 ai_analysis = sdata['aiAnalysis']
             else:
                 ai_analysis = ai_service.generate_ai_analysis(
@@ -364,7 +384,10 @@ def api_analyze():
                     model=model,
                     api_keys=api_keys,
                     allow_llm=item_allow_llm,
-                    force_refresh=force_refresh
+                    force_refresh=force_refresh or bypass_ai_cache,
+                    bypass_cache=bypass_ai_cache,
+                    reasoning_effort=reasoning_effort,
+                    custom_base_url=custom_base_url,
                 )
                 sdata['aiAnalysis'] = ai_analysis
             sdata['isFastHydration'] = False
@@ -458,6 +481,8 @@ def api_get_stock_news(ticker):
         provider=provider,
         model=model,
         api_keys=api_keys,
+        reasoning_effort=user_ai.get('reasoningEffort'),
+        custom_base_url=user_ai.get('customBaseUrl'),
     )
 
     return jsonify({
@@ -468,6 +493,350 @@ def api_get_stock_news(ticker):
         "synthesis": synthesis,
         "timestamp": datetime.now().isoformat()
     }), 200
+
+
+@stock_bp.route('/api/market/macro-pulse', methods=['GET'])
+def api_market_macro_pulse():
+    """Returns cached global macro indices & VIX regime (5m TTL for complete, 15s for partial)."""
+    _, _, auth_err = require_auth_json(session)
+    if auth_err:
+        return auth_err
+
+    force_refresh = request.args.get('refresh', '').lower() in ('1', 'true', 'yes') or (
+        request.args.get('forceRefresh', '').lower() in ('1', 'true', 'yes')
+    )
+
+    def _get_fresh_cached():
+        now_ts = time.time()
+        with _MACRO_PULSE_LOCK:
+            cached_payload = _MACRO_PULSE_CACHE.get('payload')
+            cached_ttl = float(_MACRO_PULSE_CACHE.get('ttl') or _MACRO_PULSE_TTL_SECONDS)
+            cached_age = now_ts - float(_MACRO_PULSE_CACHE.get('ts') or 0.0)
+            if cached_payload and cached_age < cached_ttl:
+                return {**cached_payload, 'cached': True}
+        return None
+
+    if not force_refresh:
+        hit = _get_fresh_cached()
+        if hit is not None:
+            return jsonify(hit), 200
+
+    # Singleflight lock so concurrent boot requests reuse one upstream fetch
+    with _MACRO_PULSE_FETCH_LOCK:
+        if not force_refresh:
+            hit = _get_fresh_cached()
+            if hit is not None:
+                return jsonify(hit), 200
+
+        def _fetch_macro_symbol(meta: dict) -> dict:
+            sym = meta['symbol']
+            price = None
+            change_pct = None
+            for attempt in range(2):
+                try:
+                    # 10d window avoids weekend/holiday 1-bar frames where 1D % cannot be computed
+                    try:
+                        hist = yf.Ticker(sym).history(period='10d', interval='1d')
+                    except TypeError:
+                        hist = yf.Ticker(sym).history(period='5d', interval='1d')
+                    if hist is not None and not hist.empty and 'Close' in hist.columns:
+                        closes = hist['Close'].dropna()
+                        if len(closes) >= 1:
+                            raw_last = float(closes.iloc[-1])
+                            if pd.notna(raw_last):
+                                price = round(raw_last, 2)
+                                if len(closes) >= 2:
+                                    raw_prev = float(closes.iloc[-2])
+                                    if pd.notna(raw_prev) and raw_prev != 0:
+                                        change_pct = round(((raw_last - raw_prev) / raw_prev) * 100.0, 2)
+                                        break
+                except Exception:
+                    pass
+                if attempt == 0:
+                    time.sleep(0.35)
+            return {
+                'symbol': sym,
+                'label': meta['label'],
+                'price': price,
+                'changePct': change_pct,
+                'unit': meta['unit'],
+                'invertColor': bool(meta.get('invertColor', False)),
+            }
+
+        items_by_sym = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(_MACRO_PULSE_SYMBOLS)) as executor:
+            futures = {executor.submit(_fetch_macro_symbol, m): m['symbol'] for m in _MACRO_PULSE_SYMBOLS}
+            for future in concurrent.futures.as_completed(futures):
+                sym = futures[future]
+                try:
+                    items_by_sym[sym] = future.result()
+                except Exception:
+                    meta = next((x for x in _MACRO_PULSE_SYMBOLS if x['symbol'] == sym), {'symbol': sym, 'label': sym, 'unit': '', 'invertColor': False})
+                    items_by_sym[sym] = {
+                        'symbol': sym,
+                        'label': meta['label'],
+                        'price': None,
+                        'changePct': None,
+                        'unit': meta['unit'],
+                        'invertColor': bool(meta.get('invertColor', False)),
+                    }
+
+        items = [items_by_sym[m['symbol']] for m in _MACRO_PULSE_SYMBOLS]
+        is_complete = all(it.get('price') is not None and it.get('changePct') is not None for it in items)
+        vix_item = items_by_sym.get('^VIX', {})
+        vix_val = vix_item.get('price')
+        if vix_val is None:
+            regime = {'label': 'Neutral', 'level': 'calm', 'vix': None}
+        elif vix_val < 16:
+            regime = {'label': 'Calm', 'level': 'calm', 'vix': round(float(vix_val), 2)}
+        elif vix_val < 25:
+            regime = {'label': 'Elevated', 'level': 'elevated', 'vix': round(float(vix_val), 2)}
+        else:
+            regime = {'label': 'High Fear', 'level': 'fear', 'vix': round(float(vix_val), 2)}
+
+        payload = sanitize_for_json({
+            'success': True,
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'cached': False,
+            'complete': is_complete,
+            'regime': regime,
+            'items': items,
+        })
+
+        if any(it.get('price') is not None for it in items):
+            with _MACRO_PULSE_LOCK:
+                _MACRO_PULSE_CACHE['ts'] = time.time()
+                _MACRO_PULSE_CACHE['ttl'] = _MACRO_PULSE_TTL_SECONDS if is_complete else _MACRO_PULSE_PARTIAL_TTL_SECONDS
+                _MACRO_PULSE_CACHE['payload'] = payload
+
+        return jsonify(payload), 200
+
+
+@stock_bp.route('/api/stocks/compare', methods=['POST'])
+def api_compare_stocks():
+    """Compares 2 to 6 tickers: normalized returns, correlation matrix, and scorecard."""
+    _, _, auth_err = require_auth_json(session)
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    raw_tickers = data.get('tickers')
+    if isinstance(raw_tickers, str):
+        tokens = [t.strip() for t in raw_tickers.split(',') if t.strip()]
+    elif isinstance(raw_tickers, list):
+        tokens = [str(t).strip() for t in raw_tickers if str(t).strip()]
+    else:
+        tokens = []
+
+    tickers = []
+    seen = set()
+    for tok in tokens:
+        norm = normalize_ticker(tok)
+        if not norm or not re.fullmatch(r'[A-Z0-9.\-^=]{1,16}', norm):
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            tickers.append(norm)
+
+    if len(tickers) < 2 or len(tickers) > 6:
+        return jsonify({
+            'success': False,
+            'error': 'Please provide between 2 and 6 valid tickers to compare.'
+        }), 400
+
+    period = str(data.get('period', '6mo')).strip().lower()
+    valid_periods = {'1mo', '3mo', '6mo', '1y', '2y', '5y', 'max'}
+    if period not in valid_periods:
+        period = '6mo'
+
+    # Fetch fast multi-factor metadata for scorecard
+    fast_stocks = {}
+    try:
+        fast_res = stock_service.fetch_full_stock_analysis(
+            tickers,
+            period=period,
+            interval='1d',
+            force_refresh=False,
+            phase='fast',
+            include_backtests=False,
+            include_timeseries=True,
+        )
+        fast_stocks = fast_res.get('stocks', {}) if isinstance(fast_res, dict) else {}
+    except Exception:
+        fast_stocks = {}
+
+    def _load_history(sym: str):
+        df = None
+        try:
+            df = stock_service.get_historical_dataframe(sym, period=period, interval='1d')
+        except Exception:
+            df = None
+
+        if df is not None and not df.empty and 'Close' in df.columns:
+            closes = df['Close'].dropna()
+            if len(closes) >= 2:
+                return sym, closes
+
+        # Fallback to fast_stocks timeseries if dataframe unavailable
+        sdata = fast_stocks.get(sym) or {}
+        ts = sdata.get('timeseries') or []
+        if len(ts) >= 2:
+            idx = []
+            vals = []
+            for pt in ts:
+                t_str = pt.get('time') or pt.get('date')
+                c_val = pt.get('close')
+                if t_str is not None and c_val is not None:
+                    idx.append(pd.to_datetime(str(t_str)[:10]))
+                    vals.append(float(c_val))
+            if len(vals) >= 2:
+                s = pd.Series(vals, index=idx, dtype=float).sort_index()
+                s = s[~s.index.duplicated(keep='last')]
+                return sym, s
+        return sym, None
+
+    close_series_map = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tickers)) as executor:
+        futures = [executor.submit(_load_history, sym) for sym in tickers]
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                sym, s = future.result()
+                if s is not None and len(s) >= 2:
+                    close_series_map[sym] = s
+            except Exception:
+                pass
+
+    series_list = []
+    period_returns = {}
+    aligned_closes = {}
+    max_points = 250
+
+    for sym in tickers:
+        s = close_series_map.get(sym)
+        if s is None or len(s) < 2:
+            series_list.append({'ticker': sym, 'points': []})
+            period_returns[sym] = None
+            continue
+
+        s = s.sort_index()
+        # Normalize index to YYYY-MM-DD strings
+        date_index = pd.to_datetime(s.index).tz_localize(None).normalize() if getattr(s.index, 'tz', None) is not None else pd.to_datetime(s.index).normalize()
+        clean_s = pd.Series(s.values, index=date_index, dtype=float)
+        clean_s = clean_s[~clean_s.index.duplicated(keep='last')]
+        aligned_closes[sym] = clean_s
+
+        base_price = float(clean_s.iloc[0])
+        if base_price == 0 or pd.isna(base_price):
+            series_list.append({'ticker': sym, 'points': []})
+            period_returns[sym] = None
+            continue
+
+        total_len = len(clean_s)
+        if total_len > max_points:
+            step = (total_len - 1) / float(max_points - 1)
+            indices = sorted({int(round(i * step)) for i in range(max_points)})
+            sampled = clean_s.iloc[indices]
+        else:
+            sampled = clean_s
+
+        points = []
+        for dt, val in sampled.items():
+            pct = ((float(val) - base_price) / base_price) * 100.0
+            points.append({
+                'time': dt.strftime('%Y-%m-%d'),
+                'pct': round(pct, 2),
+            })
+
+        period_returns[sym] = round(((float(clean_s.iloc[-1]) - base_price) / base_price) * 100.0, 2)
+        series_list.append({'ticker': sym, 'points': points})
+
+    # Compute correlation matrix on aligned daily percentage returns
+    corr_tickers = [t for t in tickers if t in aligned_closes]
+    corr_matrix = []
+    if len(corr_tickers) >= 2:
+        df_close = pd.DataFrame({t: aligned_closes[t] for t in corr_tickers})
+        df_rets = df_close.pct_change().dropna(how='any')
+        if len(df_rets) >= 5:
+            corr_df = df_rets.corr()
+            for r_t in corr_tickers:
+                row_vals = []
+                for c_t in corr_tickers:
+                    val = corr_df.loc[r_t, c_t]
+                    if pd.isna(val):
+                        row_vals.append(None)
+                    else:
+                        row_vals.append(round(float(val), 3))
+                corr_matrix.append(row_vals)
+        else:
+            corr_matrix = [[1.0 if r == c else None for c in corr_tickers] for r in corr_tickers]
+    elif len(corr_tickers) == 1:
+        corr_matrix = [[1.0]]
+
+    # Build comparison scorecard
+    scorecard = []
+    for sym in tickers:
+        sdata = fast_stocks.get(sym) or {}
+        if 'error' in sdata and not sdata.get('profile'):
+            scorecard.append({
+                'ticker': sym,
+                'name': sym,
+                'price': None,
+                'changePct': None,
+                'currency': 'USD',
+                'pe': None,
+                'forwardPE': None,
+                'marketCap': None,
+                'rsi': None,
+                'cmf': None,
+                'superTrendDir': None,
+                'convictionScore': None,
+                'periodReturnPct': period_returns.get(sym),
+            })
+            continue
+
+        profile = sdata.get('profile') or {}
+        signals = sdata.get('signals') or {}
+        indicators = signals.get('indicators') or {}
+        st_info = indicators.get('SuperTrend') or {}
+        rsi_info = indicators.get('RSI') or {}
+        c_score = None
+        try:
+            c_score, _, _, _ = ai_service.compute_conviction_score(
+                profile=profile,
+                signals=signals,
+                backtest_data=sdata.get('backtests'),
+                news=sdata.get('news', []),
+            )
+        except Exception:
+            c_score = None
+
+        scorecard.append({
+            'ticker': sym,
+            'name': profile.get('name') or sym,
+            'price': profile.get('currentPrice'),
+            'changePct': profile.get('changePercent'),
+            'currency': profile.get('currency') or 'USD',
+            'pe': profile.get('peRatio') if profile.get('peRatio') is not None else profile.get('trailingPE'),
+            'forwardPE': profile.get('forwardPE'),
+            'marketCap': profile.get('marketCap'),
+            'rsi': rsi_info.get('value'),
+            'cmf': profile.get('cmf'),
+            'superTrendDir': st_info.get('status') or st_info.get('direction'),
+            'convictionScore': c_score,
+            'periodReturnPct': period_returns.get(sym),
+        })
+
+    return jsonify(sanitize_for_json({
+        'success': True,
+        'period': period,
+        'tickers': tickers,
+        'series': series_list,
+        'correlation': {
+            'tickers': corr_tickers,
+            'matrix': corr_matrix,
+        },
+        'scorecard': scorecard,
+    })), 200
 
 
 @stock_bp.route('/api/stock/warmup-status', methods=['GET'])

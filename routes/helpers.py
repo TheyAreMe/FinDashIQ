@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 from datetime import datetime
 from flask import jsonify
@@ -13,6 +14,13 @@ from services.security_service import (
     encrypt_secret,
     mask_secret,
 )
+from services.ai_service import (
+    AI_PROVIDER_CATALOG,
+    DEFAULT_AI_MODEL as _SVC_DEFAULT_AI_MODEL,
+    DEFAULT_AI_PROVIDER as _SVC_DEFAULT_AI_PROVIDER,
+    DEPRECATED_MODEL_MIGRATIONS,
+    AIService,
+)
 
 logger = logging.getLogger("FinDashIQ")
 
@@ -22,13 +30,23 @@ WATCHLIST_FILE = os.path.join(DATA_DIR, "watchlist.json")
 ALERTS_FILE = os.path.join(DATA_DIR, "alerts.json")
 
 DEFAULT_WATCHLIST = ["NVDA", "MSFT", "IFX.DE", "TSM", "SPCX", "EXXT.DE", "XDWT.DE", "NEL.OL"]
-DEFAULT_AI_PROVIDER = "gemini"
-DEFAULT_AI_MODEL = "gemini-4-hydrogen"
-SUPPORTED_AI_PROVIDERS = ("gemini", "anthropic", "openai")
+DEFAULT_AI_PROVIDER = _SVC_DEFAULT_AI_PROVIDER
+DEFAULT_AI_MODEL = _SVC_DEFAULT_AI_MODEL
+SUPPORTED_AI_PROVIDERS = (
+    "gemini",
+    "anthropic",
+    "openai",
+    "xai",
+    "deepseek",
+    "mistral",
+    "groq",
+    "openrouter",
+    "custom",
+)
+SUPPORTED_REASONING_EFFORTS = ("auto", "low", "medium", "high")
 _PROVIDER_DEFAULT_MODELS = {
-    "gemini": "gemini-4-hydrogen",
-    "anthropic": "claude-sonnet-5-5",
-    "openai": "gpt-6.1-sol",
+    pid: AI_PROVIDER_CATALOG[pid]["defaultModel"]
+    for pid in SUPPORTED_AI_PROVIDERS
 }
 
 _USERS_LOCK = threading.RLock()
@@ -38,20 +56,12 @@ _USERS_CACHE_PATH: str | None = None
 
 
 def _infer_ai_provider(provider: str = None, model: str = None) -> str:
-    p = str(provider or "").strip().lower()
-    if p in ("gemini", "google", "google-gemini"):
-        return "gemini"
-    if p in ("anthropic", "claude"):
-        return "anthropic"
-    if p in ("openai", "gpt"):
-        return "openai"
+    return AIService.normalize_provider(provider, model)
 
-    m = str(model or "").strip().lower()
-    if m.startswith("claude"):
-        return "anthropic"
-    if m.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
-        return "openai"
-    return DEFAULT_AI_PROVIDER
+
+def _normalize_reasoning_effort(val) -> str:
+    effort = str(val or "auto").strip().lower()
+    return effort if effort in SUPPORTED_REASONING_EFFORTS else "auto"
 
 
 def normalize_ai_settings(
@@ -61,8 +71,9 @@ def normalize_ai_settings(
     encrypt_keys: bool = False,
 ) -> dict:
     """
-    Normalizes AI provider settings with backwards-compatibility for legacy
-    {'apiKey': '...', 'model': 'gemini-3.7-flash'} records and optional Fernet encryption.
+    Normalizes AI provider settings across all 9 supported providers with automatic
+    deprecated-model migration, backwards-compatibility for legacy records,
+    reasoningEffort / customBaseUrl persistence, and optional Fernet encryption.
     """
     base = dict(existing) if isinstance(existing, dict) else {}
     src = dict(raw) if isinstance(raw, dict) else {}
@@ -77,6 +88,16 @@ def normalize_ai_settings(
         custom_model or raw_model,
     )
     model = raw_model or _PROVIDER_DEFAULT_MODELS.get(provider, DEFAULT_AI_MODEL)
+    model = AIService.migrate_model_id(provider, model)
+    if custom_model:
+        custom_model = AIService.migrate_model_id(provider, custom_model)
+
+    reasoning_effort = _normalize_reasoning_effort(
+        src.get("reasoningEffort") if "reasoningEffort" in src else base.get("reasoningEffort", "auto")
+    )
+    custom_base_url = str(
+        src.get("customBaseUrl") if "customBaseUrl" in src else base.get("customBaseUrl", "")
+    ).strip().rstrip("/")
 
     # Start with decrypted existing keys so merging never double-encrypts or loses unrelated providers
     merged_plain_keys = {k: "" for k in SUPPORTED_AI_PROVIDERS}
@@ -120,6 +141,8 @@ def normalize_ai_settings(
         "provider": provider,
         "model": model,
         "customModel": custom_model,
+        "reasoningEffort": reasoning_effort,
+        "customBaseUrl": custom_base_url,
         "apiKey": active_key,
         "apiKeys": stored_keys,
     }
@@ -171,14 +194,15 @@ def load_users() -> dict:
 
         if not users or "admin" not in users:
             bootstrap_pw = os.environ.get("ADMIN_BOOTSTRAP_PASSWORD", "").strip()
-            generated_pw = False
+            used_default_pw = False
             if not bootstrap_pw:
-                bootstrap_pw = secrets.token_urlsafe(12)
-                generated_pw = True
+                bootstrap_pw = "admin123"
+                used_default_pw = True
 
             users["admin"] = {
                 "username": "admin",
                 "passwordHash": generate_password_hash(bootstrap_pw),
+                "mustChangePassword": used_default_pw,
                 "role": "admin",
                 "displayName": "Lead Administrator",
                 "email": "admin@findashiq.internal",
@@ -194,11 +218,29 @@ def load_users() -> dict:
                 "theme": "dark",
                 "aiSettings": normalize_ai_settings(None),
             }
-            if generated_pw and not os.environ.get("PYTEST_CURRENT_TEST"):
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                pw_line = (
+                    "admin123  (CHANGE IMMEDIATELY after first login!)"
+                    if used_default_pw
+                    else "(configured via ADMIN_BOOTSTRAP_PASSWORD env var)"
+                )
+                banner = (
+                    "\n"
+                    "======================================================================\n"
+                    "  [FinDashIQ FIRST-BOOT SETUP] Initial 'admin' account created!\n"
+                    "    Username : admin\n"
+                    f"    Password : {pw_line}\n"
+                    "    Tip      : Change password under Profile & Preferences -> Password\n"
+                    "               & Security (min 12 chars), or set\n"
+                    "               ADMIN_BOOTSTRAP_PASSWORD in .env before first boot.\n"
+                    "======================================================================\n"
+                )
+                print(banner, file=sys.stderr, flush=True)
                 logger.warning(
-                    "Initialized default 'admin' account with generated bootstrap password: %s "
-                    "(change it immediately or set ADMIN_BOOTSTRAP_PASSWORD).",
-                    bootstrap_pw,
+                    "Initialized default 'admin' account (%s).",
+                    "default password 'admin123' — change immediately"
+                    if used_default_pw
+                    else "from ADMIN_BOOTSTRAP_PASSWORD",
                 )
             save_users(users)
         else:
@@ -248,6 +290,7 @@ def sanitize_user(user: dict) -> dict:
     return {
         "username": user.get("username"),
         "role": user.get("role", "user"),
+        "mustChangePassword": bool(user.get("mustChangePassword", False)),
         "displayName": user.get("displayName", user.get("username")),
         "email": user.get("email", ""),
         "avatar": user.get("avatar", "user"),
@@ -263,6 +306,8 @@ def sanitize_user(user: dict) -> dict:
             "provider": dec_ai["provider"],
             "model": dec_ai["model"],
             "customModel": dec_ai["customModel"],
+            "reasoningEffort": dec_ai.get("reasoningEffort", "auto"),
+            "customBaseUrl": dec_ai.get("customBaseUrl", ""),
             "hasKey": bool(dec_ai.get("apiKey")),
             "keyHint": mask_secret(dec_ai.get("apiKey", "")),
             "configuredProviders": {k: bool(api_keys.get(k)) for k in SUPPORTED_AI_PROVIDERS},

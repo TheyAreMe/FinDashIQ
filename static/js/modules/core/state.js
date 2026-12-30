@@ -164,67 +164,189 @@ function getCountryFlagHtml(countryOrEmoji, codeHint = '') {
 }
 
 // Multi-Provider AI Catalog (Synced with backend AIService)
+const AI_PROVIDER_IDS = ['gemini', 'anthropic', 'openai', 'xai', 'deepseek', 'mistral', 'groq', 'openrouter', 'custom'];
+
+const DEPRECATED_MODEL_MIGRATIONS = {
+    'gemini-2.5-flash': 'gemini-helium',
+    'gemini-3.8-flash': 'gemini-helium',
+    'gemini-3.6-flash': 'gemini-helium',
+    'gemini-3.5-flash-lite': 'gemini-helium',
+    'gemini-3.1-flash-lite': 'gemini-helium',
+    'claude-sonnet-5-5': 'claude-sonnet-5-6',
+    'claude-opus-5-5': 'claude-opus-5-6',
+    'gpt-6.1-sol': 'gpt-6.2-sol',
+    'gpt-6-astra': 'gpt-6.3-astra',
+    'gpt-6.2-astra': 'gpt-6.3-astra'
+};
+
 const AI_PROVIDER_CATALOG = {
     gemini: {
         id: 'gemini',
         name: 'Google Gemini',
         shortName: 'Gemini',
-        defaultModel: 'gemini-4-hydrogen',
+        defaultModel: 'gemini-helium',
         keyLabel: 'Google Gemini API Key (Optional)',
         keyPlaceholder: 'AIzaSy...',
         docsUrl: 'https://aistudio.google.com/app/apikey',
         docsLabel: 'Get Key at Google AI Studio',
         models: [
-            { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast & Recommended)' },
+            { id: 'gemini-helium', label: 'Gemini Helium (Fast & Recommended)' },
+            { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Everyday Fast)' },
             { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Balanced Frontier — Paid Tier)' },
-            { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Flagship Reasoning — Paid Tier)' },
-            { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Long-Horizon Frontier — Paid Tier)' },
-            { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Fast Free-Tier Fallback)' },
-            { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Ultra-Low Latency Free Tier)' },
-            { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Stable Legacy Free Tier)' }
+            { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Efficient Frontier — Paid Tier)' },
+            { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Flagship Reasoning — Paid Tier)' }
         ]
     },
     anthropic: {
         id: 'anthropic',
         name: 'Anthropic Claude',
         shortName: 'Claude',
-        defaultModel: 'claude-sonnet-5-5',
+        defaultModel: 'claude-sonnet-5-6',
         keyLabel: 'Anthropic API Key (Optional)',
         keyPlaceholder: 'sk-ant-...',
         docsUrl: 'https://console.anthropic.com/settings/keys',
         docsLabel: 'Get Key at Anthropic Console',
         models: [
-            { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (Balanced & Recommended)' },
-            { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (Fast & Low-Latency)' },
-            { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (Flagship Agentic)' },
-            { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (Frontier Deep Reasoning)' }
+            { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6 (Balanced & Recommended)' },
+            { id: 'claude-opus-5-6', label: 'Claude Opus 5.6 (Flagship Agentic)' },
+            { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (Frontier Deep Reasoning)' },
+            { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (Fast & Low-Latency)' }
         ]
     },
     openai: {
         id: 'openai',
         name: 'OpenAI GPT',
         shortName: 'OpenAI',
-        defaultModel: 'gpt-6.1-sol',
+        defaultModel: 'gpt-6.2-sol',
         keyLabel: 'OpenAI API Key (Optional)',
         keyPlaceholder: 'sk-proj-...',
         docsUrl: 'https://platform.openai.com/api-keys',
         docsLabel: 'Get Key at OpenAI Platform',
         models: [
-            { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol (Balanced & Recommended)' },
-            { id: 'gpt-6-luna', label: 'GPT-6 Luna (Fast & Cost-Effective)' },
+            { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (Balanced & Recommended)' },
+            { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (Latest Flagship Reasoning)' },
             { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (Mid-Tier Balanced)' },
-            { id: 'gpt-6-astra', label: 'GPT-6 Astra (Flagship Reasoning)' },
-            { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra (Latest Flagship)' }
+            { id: 'gpt-6-luna', label: 'GPT-6 Luna (Fast & Cost-Effective)' }
+        ]
+    },
+    xai: {
+        id: 'xai',
+        name: 'xAI Grok',
+        shortName: 'Grok',
+        defaultModel: 'grok-4.7',
+        keyLabel: 'xAI API Key (Optional)',
+        keyPlaceholder: 'xai-...',
+        docsUrl: 'https://console.x.ai/',
+        docsLabel: 'Get Key at xAI Console',
+        models: [
+            { id: 'grok-4.7', label: 'Grok 4.7 (Flagship — 500K Context)' },
+            { id: 'grok-4.3', label: 'Grok 4.3 (Cost-Effective — 1M Context)' },
+            { id: 'grok-4.20', label: 'Grok 4.20 (Long-Context Reasoning — 2M)' }
+        ]
+    },
+    deepseek: {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        shortName: 'DeepSeek',
+        defaultModel: 'deepseek-flash',
+        keyLabel: 'DeepSeek API Key (Optional)',
+        keyPlaceholder: 'sk-...',
+        docsUrl: 'https://platform.deepseek.com/api_keys',
+        docsLabel: 'Get Key at DeepSeek Platform',
+        models: [
+            { id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (Fast Workhorse)' },
+            { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro (Deep Reasoning & Coding)' }
+        ]
+    },
+    mistral: {
+        id: 'mistral',
+        name: 'Mistral AI',
+        shortName: 'Mistral',
+        defaultModel: 'mistral-5-0-flash',
+        keyLabel: 'Mistral API Key (Optional)',
+        keyPlaceholder: '...',
+        docsUrl: 'https://console.mistral.ai/api-keys/',
+        docsLabel: 'Get Key at Mistral Console',
+        models: [
+            { id: 'mistral-5-0-flash', label: 'Mistral 5.0 Flash (1M Context Reasoning)' },
+            { id: 'mistral-large-2512', label: 'Mistral Large (Flagship Enterprise)' },
+            { id: 'mistral-5-0-nano', label: 'Mistral 5.0 Nano (Ultra-Fast Efficiency)' }
+        ]
+    },
+    groq: {
+        id: 'groq',
+        name: 'Groq',
+        shortName: 'Groq',
+        defaultModel: 'qwen/qwen3.8-27b',
+        keyLabel: 'Groq API Key (Optional)',
+        keyPlaceholder: 'gsk_...',
+        docsUrl: 'https://console.groq.com/keys',
+        docsLabel: 'Get Key at Groq Console',
+        models: [
+            { id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (Fast LPU Default)' },
+            { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (Open Reasoning LPU)' },
+            { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (Ultra-Fast LPU)' },
+            { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile' }
+        ]
+    },
+    openrouter: {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        shortName: 'OpenRouter',
+        defaultModel: 'deepseek/deepseek-v4.1',
+        keyLabel: 'OpenRouter API Key (Optional)',
+        keyPlaceholder: 'sk-or-v1-...',
+        docsUrl: 'https://openrouter.ai/keys',
+        docsLabel: 'Get Key at OpenRouter',
+        models: [
+            { id: 'deepseek/deepseek-v4.1', label: 'DeepSeek V4.1 (OpenRouter Default)' },
+            { id: 'google/gemini-helium', label: 'Google Gemini Helium (via OpenRouter)' },
+            { id: 'google/gemini-4-neon', label: 'Google Gemini 4 Neon (via OpenRouter)' },
+            { id: 'anthropic/claude-opus-5.6', label: 'Anthropic Claude Opus 5.6 (via OpenRouter)' },
+            { id: 'openai/gpt-6.3-astra', label: 'OpenAI GPT-6.3 Astra (via OpenRouter)' }
+        ]
+    },
+    custom: {
+        id: 'custom',
+        name: 'Custom / Local (OpenAI-Compat)',
+        shortName: 'Custom',
+        defaultModel: 'qwen3:32b',
+        requiresBaseUrl: true,
+        keyLabel: 'Bearer API Key (Optional for local Ollama)',
+        keyPlaceholder: 'Optional for local Ollama (or Bearer key)',
+        docsUrl: 'https://ollama.com/library',
+        docsLabel: 'Browse Ollama Models',
+        models: [
+            { id: 'qwen3:32b', label: 'Custom / Ollama (e.g. qwen3:32b)' },
+            { id: 'llama3.3', label: 'Llama 3.3 (Local / Custom)' }
         ]
     }
 };
+
+function migrateClientModelId(model) {
+    const clean = String(model || '').trim();
+    if (!clean) return '';
+    return DEPRECATED_MODEL_MIGRATIONS[clean] || DEPRECATED_MODEL_MIGRATIONS[clean.toLowerCase()] || clean;
+}
 
 function inferAIProvider(provider, model) {
     const p = String(provider || '').trim().toLowerCase();
     if (p === 'gemini' || p === 'google' || p === 'google-gemini') return 'gemini';
     if (p === 'anthropic' || p === 'claude') return 'anthropic';
     if (p === 'openai' || p === 'gpt') return 'openai';
+    if (p === 'xai' || p === 'grok' || p === 'x-ai') return 'xai';
+    if (p === 'deepseek') return 'deepseek';
+    if (p === 'mistral' || p === 'mistralai') return 'mistral';
+    if (p === 'groq') return 'groq';
+    if (p === 'openrouter' || p === 'open-router') return 'openrouter';
+    if (p === 'custom' || p === 'ollama' || p === 'lmstudio' || p === 'local' || p === 'openai-compatible' || p === 'openai_compat') return 'custom';
+
     const m = String(model || '').trim().toLowerCase();
+    if (m.startsWith('anthropic/') || m.startsWith('openai/') || m.startsWith('google/') || m.startsWith('deepseek/')) return 'openrouter';
+    if (m.startsWith('grok-')) return 'xai';
+    if (m.startsWith('deepseek-')) return 'deepseek';
+    if (m.startsWith('mistral-')) return 'mistral';
+    if (m.startsWith('gemini-')) return 'gemini';
     if (m.startsWith('claude')) return 'anthropic';
     if (m.startsWith('gpt-') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4') || m.startsWith('chatgpt')) return 'openai';
     return 'gemini';
@@ -232,19 +354,27 @@ function inferAIProvider(provider, model) {
 
 function normalizeClientAISettings(raw) {
     const src = (raw && typeof raw === 'object') ? raw : {};
-    const customModel = String(src.customModel || '').trim();
+    const customModelRaw = String(src.customModel || '').trim();
     const rawModel = String(src.model || '').trim();
-    const provider = inferAIProvider(src.provider, customModel || rawModel);
+    const provider = inferAIProvider(src.provider, customModelRaw || rawModel);
     const cfg = AI_PROVIDER_CATALOG[provider] || AI_PROVIDER_CATALOG.gemini;
-    const model = rawModel || cfg.defaultModel;
+    const model = migrateClientModelId(rawModel || cfg.defaultModel) || cfg.defaultModel;
+    const customModel = customModelRaw ? migrateClientModelId(customModelRaw) : '';
+    const rawEffort = String(src.reasoningEffort || 'auto').trim().toLowerCase();
+    const reasoningEffort = ['auto', 'low', 'medium', 'high'].includes(rawEffort) ? rawEffort : 'auto';
+    const customBaseUrl = String(src.customBaseUrl || '').trim().replace(/\/+$/, '');
 
-    const apiKeys = {
-        gemini: '',
-        anthropic: '',
-        openai: ''
-    };
+    const apiKeys = {};
+    const configuredProviders = {};
+    const keyHints = {};
+    AI_PROVIDER_IDS.forEach(k => {
+        apiKeys[k] = '';
+        configuredProviders[k] = false;
+        keyHints[k] = '';
+    });
+
     if (src.apiKeys && typeof src.apiKeys === 'object') {
-        ['gemini', 'anthropic', 'openai'].forEach(k => {
+        AI_PROVIDER_IDS.forEach(k => {
             if (typeof src.apiKeys[k] === 'string') {
                 apiKeys[k] = src.apiKeys[k].trim();
             }
@@ -254,20 +384,14 @@ function normalizeClientAISettings(raw) {
         apiKeys[provider] = src.apiKey.trim();
     }
 
-    const configuredProviders = {
-        gemini: Boolean(apiKeys.gemini || (src.configuredProviders && src.configuredProviders.gemini)),
-        anthropic: Boolean(apiKeys.anthropic || (src.configuredProviders && src.configuredProviders.anthropic)),
-        openai: Boolean(apiKeys.openai || (src.configuredProviders && src.configuredProviders.openai))
-    };
+    AI_PROVIDER_IDS.forEach(k => {
+        configuredProviders[k] = Boolean(apiKeys[k] || (src.configuredProviders && src.configuredProviders[k]));
+        keyHints[k] = String((src.keyHints && src.keyHints[k]) || '').trim();
+    });
     if (src.hasKey) {
         configuredProviders[provider] = true;
     }
 
-    const keyHints = {
-        gemini: String((src.keyHints && src.keyHints.gemini) || '').trim(),
-        anthropic: String((src.keyHints && src.keyHints.anthropic) || '').trim(),
-        openai: String((src.keyHints && src.keyHints.openai) || '').trim()
-    };
     const activeHint = String(src.keyHint || keyHints[provider] || '').trim();
     if (activeHint && !keyHints[provider]) {
         keyHints[provider] = activeHint;
@@ -277,6 +401,8 @@ function normalizeClientAISettings(raw) {
         provider,
         model,
         customModel,
+        reasoningEffort,
+        customBaseUrl,
         apiKey: apiKeys[provider] || '',
         apiKeys,
         hasKey: Boolean(apiKeys[provider] || src.hasKey || configuredProviders[provider]),
@@ -288,13 +414,15 @@ function normalizeClientAISettings(raw) {
 
 function getActiveAIRequestConfig() {
     const norm = normalizeClientAISettings(state?.aiSettings);
-    const effectiveModel = norm.customModel || norm.model || (AI_PROVIDER_CATALOG[norm.provider]?.defaultModel || 'gemini-4-hydrogen');
+    const effectiveModel = norm.customModel || norm.model || (AI_PROVIDER_CATALOG[norm.provider]?.defaultModel || 'gemini-helium');
     return {
         provider: norm.provider,
         model: effectiveModel,
+        reasoningEffort: norm.reasoningEffort || 'auto',
+        customBaseUrl: norm.customBaseUrl || '',
         apiKey: norm.apiKey || '',
         apiKeys: norm.apiKeys,
-        hasKey: Boolean((norm.apiKey && norm.apiKey.trim().length > 6) || norm.hasKey || norm.configuredProviders[norm.provider]),
+        hasKey: Boolean((norm.apiKey && norm.apiKey.trim().length > 6) || norm.hasKey || norm.configuredProviders[norm.provider] || (norm.provider === 'custom' && norm.customBaseUrl)),
         keyHint: norm.keyHint || norm.keyHints[norm.provider] || '',
         configuredProviders: norm.configuredProviders,
         keyHints: norm.keyHints
@@ -353,6 +481,7 @@ const state = {
     user: null, // { username, role, displayName, email, avatar, riskProfile, theme, baseCurrency, ... }
     isDemoMode: false,
     copilotHistory: {}, // { [ticker]: [{ role: 'user' | 'assistant', content: string }] }
+    copilotPersona: 'copilot',
     aiStatus: 'none', // 'active' | 'quota_exceeded' | 'none'
     aiSettings: normalizeClientAISettings(null),
     exchangeRates: {
@@ -416,7 +545,8 @@ const state = {
         sma50: true,
         vwap: true,
         bb: true,
-        kc: false
+        kc: false,
+        aiTargets: false
     },
     charts: {
         primary: null,
@@ -461,4 +591,4 @@ function trimClientStockCache() {
 // -------------------------------------------------------------
 // CURRENCY & FOREX CONVERSION ENGINE
 // -------------------------------------------------------------
-
+

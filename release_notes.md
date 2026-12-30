@@ -1,16 +1,31 @@
-# ⚡ FinDashIQ v0.1.6 — Multi-Provider AI (Gemini 4, Claude 5.5, GPT-6), Security Hardening, Performance & Chart Reliability
+# ⚡ FinDashIQ v0.2.0 — 9-Provider AI (Gemini Helium & Latest Catalog), Macro Pulse, Peer Matrix & Quant Upgrades
 
-FinDashIQ **v0.1.6** delivers a platform upgrade introducing multi-provider AI intelligence (**Google Gemini 4**, **Anthropic Claude 5.5/5.2**, and **OpenAI GPT-6**) with real-time SSE streaming Copilot chat, more security hardening, minified asset bundling, Watchlist/Scanner CSV & JSON portability, PWA offline shell support, Gunicorn memory optimization, and critical chart/backtesting reliability fixes—including support for newly listed IPO stocks.
+FinDashIQ **v0.2.0** upgrades the full dependency stack, refreshes the AI engine to **9 providers with latest-only December 2026 models** (led by **`gemini-helium`**, **`claude-sonnet-5-6`**, and **`gpt-6.2-sol`**), enhances Watchlist, Deep-Dive/Copilot, Backtesting Studio, Stock Scanner, and Signal Alerts (`U1`–`U4`), and introduces **Peer Comparison & Correlation Matrix**, **ATR Position Sizer**, and **Global Macro & Volatility Regime Ribbon** (`F1`–`F3`).
 
 ---
 
-### 🚀 Highlights in v0.1.6
+### 🚀 Highlights in v0.2.0
+
+* 🧠 **9-Provider AI & Latest-Only Catalog**: Switched Google Gemini default to **`gemini-helium`** (removing Gemini 2.5/3.x and older models with automatic migration), upgraded Claude (`claude-sonnet-5-6` / `claude-opus-5-6`) & OpenAI (`gpt-6.2-sol` / `gpt-6.3-astra`), added **xAI Grok**, **DeepSeek**, **Mistral**, **Groq LPU**, **OpenRouter**, and SSRF-guarded **Custom / Local Ollama**, plus **Reasoning Effort** controls and **5 Specialized Copilot Personas**.
+* 📊 **New Quant Tools (`F1`–`F3`)**: **Peer Comparison & Pearson Correlation Matrix** (`/api/stocks/compare`), live **ATR Position Sizer & R-Multiple Calculator**, and collapsible **Global Macro & Volatility Regime Ribbon** (`SPY`, `QQQ`, `VIX`, `10Y`, `Gold`, `BTC` via `/api/market/macro-pulse`).
+* ⚡ **Workflow Upgrades (`U1`–`U4`) & Libraries**: Watchlist Breadth Strip + filter/sort (full-opacity locked reorder, live counts, bidirectional sorting & tie-breakers); Chart `"AI Targets"` overlay + Force AI Re-Synthesize; Backtest **"Compare All 8 Strategies"** leaderboard, Sortino/Calmar/Profit Factor, Underwater Drawdown `%`, and CSV export; Scanner batch add; Alert cooldown deduplication + enriched audit ledger with 1-click retry; upgraded Python stack (`pandas 3.1.2`, `numpy 2.6.0`, `yfinance 1.9.0`, `cryptography 51.0.1`) and SRI-pinned `lucide@1.97.0` / `apexcharts@8.10.2`.
+* 🐛 **Reliability Fixes**: Macro Pulse singleflight locking, 10d window + retry, raw `%` precision, `15s` partial-cache TTL, 5m background auto-refresh, inverted `^VIX` color polarity, and consistent 2-decimal badge formatting; Watchlist Stage 1 cache merging & unified stance filtering; documented `ADMIN_BOOTSTRAP_PASSWORD` in `.env.example`, restored `admin`/`admin123` first-boot default with a prominent startup banner (Flask + Gunicorn) and post-login change-password reminder toast.
+
+---
+
+## ⚡ Previous Releases
+
+### FinDashIQ v0.1.7 — Export/Import Modal File Picker Polish
+
+Styled the Watchlist & Scanner Universe Export/Import **Choose File** button for dark/bright theme consistency, keyboard accessibility, and live selected filename display.
+
+### FinDashIQ v0.1.6 — Multi-Provider AI (Gemini 4, Claude 5.5, GPT-6), Security Hardening, Performance & Chart Reliability
+
+FinDashIQ **v0.1.6** delivers a platform upgrade introducing multi-provider AI intelligence (**Google Gemini 4**, **Anthropic Claude 5.5/5.2**, and **OpenAI GPT-6**) with real-time SSE streaming Copilot chat, more security hardening, minified asset bundling, Watchlist/Scanner CSV & JSON portability, PWA offline shell support, Gunicorn memory optimization, and critical chart/backtesting reliability fixes—including support for newly listed IPO stocks.
 
 * 🧠 **Multi-Provider AI & Streaming Copilot**: Switch seamlessly between **Google Gemini 4** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`), **Anthropic Claude** (`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), **OpenAI GPT-6** (`gpt-6.1-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6.2-astra`), and the built-in **Quantitative AI** fallback—with custom model overrides, live model discovery, SSE token streaming (`/api/ai-chat/stream`), multi-turn history, and Gemini 4 quota/overload/timeout diagnostics.
 * ⚡ **Performance & UX Upgrades**: Minified JS/CSS bundling (`static/dist/`), lazy ApexCharts loading, gzip response compression, **Technical Confluence Gauge** across Watchlist & AI views, 2-way **CSV/JSON Watchlist & Scanner Import/Export**, **Live Demo Showcase** mode, mobile chart controls drawer with touch pan/zoom, and installable PWA manifest & service worker.
 * 📈 **Charting, Newly Listed IPO & Backtesting Studio Fixes**: Decoupled Deep Dive chart data from Stage 2 LLM latency, fixed navigation race conditions and `5Y`/`MAX` history depth expansion, added full support for short-history/newly listed IPOs (e.g. `ANT`) in Watchlist cards, Deep Dive graphs, and Backtesting Studio (`2+` bars with clamped date axes and stale-chart cleanup), and fixed background `StockService` `sys` and `news_service` imports.
-
-## ⚡ Previous Releases
 
 ### FinDashIQ v0.1.5 — Startup Performance Overhaul, Backtesting Polish & Multi-Currency Engine
 

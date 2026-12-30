@@ -182,15 +182,42 @@ function updateAlertPreview() {
     const thresh = selectedOption?.getAttribute('data-thresh') || 'Trigger Level Reached';
     const channel = document.getElementById('alertChannel')?.value || 'Telegram Bot';
     const target = document.getElementById('alertChannelTarget')?.value || '@quant_desk';
+    const cooldownMins = parseInt(document.getElementById('alertCooldownSelect')?.value || '60', 10);
 
     const previewEl = document.getElementById('alertLivePreviewText');
     if (previewEl) {
+        const safeSig = escapeHtml(sigName);
+        const safeThresh = escapeHtml(thresh);
+        const safeChan = escapeHtml(channel);
+        const safeTarget = escapeHtml(target);
+        const safeTicker = escapeHtml(rawTicker);
+        const cdLabel = formatCooldownLabel(cooldownMins);
         if (isGlobal) {
-            previewEl.innerHTML = `🌐 When <strong>ANY asset in your active Watchlist</strong> triggers <strong>${sigName}</strong> (<em>${thresh}</em>), dispatch alert via <strong>${channel}</strong> to <code>${target}</code>.`;
+            previewEl.innerHTML = `🌐 When <strong>ANY asset in your active Watchlist</strong> triggers <strong>${safeSig}</strong> (<em>${safeThresh}</em>), dispatch alert via <strong>${safeChan}</strong> to <code>${safeTarget}</code> <span class="alert-cooldown-pill">⏱ ${escapeHtml(cdLabel)}</span>.`;
         } else {
-            previewEl.innerHTML = `⚡ When <strong>${rawTicker}</strong> triggers <strong>${sigName}</strong> (<em>${thresh}</em>), dispatch alert via <strong>${channel}</strong> to <code>${target}</code>.`;
+            previewEl.innerHTML = `⚡ When <strong>${safeTicker}</strong> triggers <strong>${safeSig}</strong> (<em>${safeThresh}</em>), dispatch alert via <strong>${safeChan}</strong> to <code>${safeTarget}</code> <span class="alert-cooldown-pill">⏱ ${escapeHtml(cdLabel)}</span>.`;
         }
     }
+}
+
+function formatCooldownLabel(minutes) {
+    const mins = parseInt(minutes, 10);
+    if (Number.isNaN(mins) || mins <= 0) return 'No cooldown';
+    if (mins >= 1440 && mins % 1440 === 0) return `${mins / 1440}d cooldown`;
+    if (mins >= 60 && mins % 60 === 0) return `${mins / 60}h cooldown`;
+    return `${mins}m cooldown`;
+}
+
+function handleTestTriggerRuleBtn(btn) {
+    if (!btn) return;
+    testTriggerAlert(
+        btn.dataset.alertId || '',
+        btn.dataset.ticker || 'NVDA',
+        btn.dataset.signalName || 'Signal Trigger',
+        btn.dataset.channel || 'Telegram Bot',
+        btn.dataset.threshold || 'Trigger Level Reached',
+        btn.dataset.channelTarget || ''
+    );
 }
 
 function renderAlerts() {
@@ -229,6 +256,9 @@ function renderAlerts() {
             `<span class="badge-pill" style="font-size: 0.72rem; background: rgba(6, 182, 212, 0.15); color: var(--accent-cyan); border: 1px solid rgba(6, 182, 212, 0.4); font-weight: 700;">🌐 ALL WATCHLIST ASSETS</span>` :
             `<strong style="font-size: 0.95rem; color: var(--text-primary); font-family: 'JetBrains Mono', monospace; line-height: 1.1;">${escapeHtml(rule.ticker)}</strong>`;
 
+        const cooldownMins = rule.cooldownMinutes !== undefined && rule.cooldownMinutes !== null ? rule.cooldownMinutes : 60;
+        const cooldownPill = `<span class="alert-cooldown-pill" title="Minimum wait between repeated live dispatches">⏱ ${escapeHtml(formatCooldownLabel(cooldownMins))}</span>`;
+
         card.innerHTML = `
             <div style="flex: 1;">
                 <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
@@ -236,6 +266,7 @@ function renderAlerts() {
                         ${rule.active ? '🟢 ACTIVE' : '⚪ PAUSED'}
                     </span>
                     ${categoryBadge}
+                    ${cooldownPill}
                     <div style="display: inline-flex; flex-direction: column; min-width: 0;">
                         ${tickerBadge}
                         ${compName ? `<span style="font-size: 0.72rem; color: var(--text-muted); font-weight: 500; line-height: 1.2;">${escapeHtml(compName)}</span>` : ''}
@@ -248,13 +279,20 @@ function renderAlerts() {
             </div>
 
             <div style="display: flex; gap: 8px; align-items: center;">
-                <button type="button" class="btn-toggle" style="padding: 5px 10px; font-size: 0.75rem;" onclick="testTriggerAlert('${rule.id}', '${rule.ticker}', '${sigName}', '${rule.channel}', '${rule.threshold}', '${rule.channelTarget || ''}')" title="Simulate trigger message">
+                <button type="button" class="btn-toggle" style="padding: 5px 10px; font-size: 0.75rem;"
+                    data-alert-id="${escapeHtml(rule.id)}"
+                    data-ticker="${escapeHtml(rule.ticker)}"
+                    data-signal-name="${escapeHtml(sigName)}"
+                    data-channel="${escapeHtml(rule.channel)}"
+                    data-threshold="${escapeHtml(rule.threshold || '')}"
+                    data-channel-target="${escapeHtml(rule.channelTarget || '')}"
+                    onclick="handleTestTriggerRuleBtn(this)" title="Simulate trigger message">
                     <i data-lucide="send" style="width: 12px;"></i> Test
                 </button>
-                <button type="button" class="btn-toggle" style="padding: 5px 10px; font-size: 0.75rem; color: ${rule.active ? 'var(--accent-green)' : 'var(--text-muted)'};" onclick="toggleAlertRule('${rule.id}', ${!rule.active})">
+                <button type="button" class="btn-toggle" style="padding: 5px 10px; font-size: 0.75rem; color: ${rule.active ? 'var(--accent-green)' : 'var(--text-muted)'};" onclick="toggleAlertRule('${escapeHtml(rule.id)}', ${!rule.active})">
                     ${rule.active ? 'Pause' : 'Enable'}
                 </button>
-                <button type="button" class="btn-toggle" style="padding: 5px 8px; color: var(--accent-red);" onclick="deleteAlertRule('${rule.id}')" title="Delete rule">
+                <button type="button" class="btn-toggle" style="padding: 5px 8px; color: var(--accent-red);" onclick="deleteAlertRule('${escapeHtml(rule.id)}')" title="Delete rule">
                     <i data-lucide="trash-2" style="width: 13px;"></i>
                 </button>
             </div>
@@ -294,21 +332,28 @@ async function handleCreateAlert() {
 
     const channel = document.getElementById('alertChannel')?.value || 'Telegram Bot';
     const channelTarget = document.getElementById('alertChannelTarget')?.value || '@quant_desk';
+    const cooldownMinutes = parseInt(document.getElementById('alertCooldownSelect')?.value || '60', 10);
 
     try {
         const res = await fetch('/api/alerts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticker, signalType, signalName, category, condition, threshold, channel, channelTarget })
+            body: JSON.stringify({ ticker, signalType, signalName, category, condition, threshold, channel, channelTarget, cooldownMinutes })
         });
         const data = await res.json();
         if (data.alerts) {
             state.alerts = data.alerts;
             renderAlerts();
+            if (typeof showToast === 'function') {
+                showToast(`Created alert trigger for ${ticker} (${formatCooldownLabel(cooldownMinutes)}).`, 'success');
+            }
         }
         updateAlertPreview();
     } catch (e) {
         console.error('Failed to create alert:', e);
+        if (typeof showToast === 'function') {
+            showToast('Failed to create alert rule.', 'error');
+        }
     }
 }
 
@@ -349,26 +394,93 @@ function getAlertHistoryStorageKey() {
     return `findashiq_alert_history_${username}`;
 }
 
-function loadAlertHistory() {
+function normalizeAlertHistoryStatus(notif) {
+    const raw = String(notif?.status || '').toLowerCase();
+    if (raw === 'cooldown_skipped' || raw.includes('cooldown')) return 'cooldown_skipped';
+    if (raw === 'simulated' || raw.includes('simulat') || notif?.simulated === true) return 'simulated';
+    if (raw === 'delivered' || notif?.delivered === true) return 'delivered';
+    if (raw === 'failed' || notif?.delivered === false) return 'failed';
+    return notif?.isSimulated === true ? 'simulated' : 'delivered';
+}
+
+function saveAlertHistoryLocal() {
+    try {
+        localStorage.setItem(getAlertHistoryStorageKey(), JSON.stringify((state.alertHistory || []).slice(0, 100)));
+    } catch (e) { }
+}
+
+async function loadAlertHistory() {
     const logContainer = document.getElementById('alertHistoryLog');
     if (!logContainer) return;
 
-    try {
-        const raw = localStorage.getItem(getAlertHistoryStorageKey());
-        state.alertHistory = raw ? JSON.parse(raw) : [];
-        if (!Array.isArray(state.alertHistory)) state.alertHistory = [];
-    } catch (e) {
-        state.alertHistory = [];
+    let loadedFromServer = false;
+    if (!state.isDemoMode && state.user) {
+        try {
+            const res = await fetch('/api/alerts/history');
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data.history)) {
+                    state.alertHistory = data.history;
+                    saveAlertHistoryLocal();
+                    loadedFromServer = true;
+                }
+            }
+        } catch (e) {
+            console.warn('Could not load persisted alert history:', e);
+        }
     }
 
+    if (!loadedFromServer) {
+        try {
+            const raw = localStorage.getItem(getAlertHistoryStorageKey());
+            state.alertHistory = raw ? JSON.parse(raw) : [];
+            if (!Array.isArray(state.alertHistory)) state.alertHistory = [];
+        } catch (e) {
+            state.alertHistory = [];
+        }
+    }
+
+    renderAlertHistoryList();
+}
+
+function filterAlertHistory() {
+    renderAlertHistoryList();
+}
+
+function renderAlertHistoryList() {
+    const logContainer = document.getElementById('alertHistoryLog');
+    if (!logContainer) return;
+
+    const allItems = Array.isArray(state.alertHistory) ? state.alertHistory : [];
+    const searchVal = (document.getElementById('alertHistorySearch')?.value || '').trim().toLowerCase();
+    const statusFilter = (document.getElementById('alertHistoryStatusFilter')?.value || 'all').toLowerCase();
+
+    const filtered = allItems.filter(item => {
+        const normStatus = normalizeAlertHistoryStatus(item);
+        if (statusFilter !== 'all' && normStatus !== statusFilter) return false;
+        if (searchVal) {
+            const hay = [
+                item.ticker,
+                item.signalName,
+                item.signalType,
+                item.channel,
+                item.channelTarget,
+                item.title,
+                item.message,
+                item.category,
+            ].map(x => String(x || '').toLowerCase()).join(' ');
+            if (!hay.includes(searchVal)) return false;
+        }
+        return true;
+    });
+
     logContainer.innerHTML = '';
-    if (state.alertHistory.length === 0) {
-        renderAlertHistoryEmptyState();
+    if (filtered.length === 0) {
+        renderAlertHistoryEmptyState(allItems.length > 0 ? 'No history entries match your current filter.' : undefined);
         return;
     }
 
-    // Render stored items
-    state.alertHistory.forEach(item => {
+    filtered.forEach(item => {
         renderAlertNotificationItem(item, false);
     });
 }
@@ -386,6 +498,30 @@ function renderAlertHistoryEmptyState(customMessage) {
     if (typeof lucide !== 'undefined') lucide.createIcons();
 }
 
+function formatAlertContextPills(notif) {
+    const pills = [];
+    const price = notif.triggerPrice ?? notif.metrics?.price;
+    const rsi = notif.rsi ?? notif.metrics?.rsi;
+    const cmf = notif.cmf ?? notif.metrics?.cmf;
+    const conv = notif.convictionScore ?? notif.metrics?.convictionScore;
+
+    if (price !== null && price !== undefined && !Number.isNaN(Number(price))) {
+        pills.push(`<span class="alert-context-pill mono">Price: $${Number(price).toFixed(2)}</span>`);
+    }
+    if (rsi !== null && rsi !== undefined && !Number.isNaN(Number(rsi))) {
+        pills.push(`<span class="alert-context-pill mono">RSI: ${Number(rsi).toFixed(1)}</span>`);
+    }
+    if (cmf !== null && cmf !== undefined && !Number.isNaN(Number(cmf))) {
+        const cmfNum = Number(cmf);
+        pills.push(`<span class="alert-context-pill mono">CMF: ${cmfNum >= 0 ? '+' : ''}${cmfNum.toFixed(2)}</span>`);
+    }
+    if (conv !== null && conv !== undefined && !Number.isNaN(Number(conv))) {
+        pills.push(`<span class="alert-context-pill mono">Conviction: ${Math.round(Number(conv))}%</span>`);
+    }
+    if (pills.length === 0) return '';
+    return `<div class="alert-context-pills-row">${pills.join('')}</div>`;
+}
+
 function renderAlertNotificationItem(notif, shouldSave = true) {
     const logContainer = document.getElementById('alertHistoryLog');
     if (!logContainer) return;
@@ -400,21 +536,21 @@ function renderAlertNotificationItem(notif, shouldSave = true) {
         const itemToSave = {
             ...notif,
             id: notif.id || `notif_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-            timestamp: notif.timestamp || new Date().toLocaleTimeString()
+            timestamp: notif.timestamp || new Date().toISOString()
         };
         state.alertHistory.unshift(itemToSave);
-        if (state.alertHistory.length > 50) {
-            state.alertHistory = state.alertHistory.slice(0, 50);
+        if (state.alertHistory.length > 100) {
+            state.alertHistory = state.alertHistory.slice(0, 100);
         }
-        try {
-            localStorage.setItem(getAlertHistoryStorageKey(), JSON.stringify(state.alertHistory));
-        } catch (e) { }
+        saveAlertHistoryLocal();
+        renderAlertHistoryList();
+        return;
     }
 
     const item = document.createElement('div');
     item.className = 'alert-log-item';
     const targetDisplay = notif.channelTarget ? ` (<code>${escapeHtml(notif.channelTarget)}</code>)` : '';
-    const isSim = notif.isSimulated !== false;
+    const normStatus = normalizeAlertHistoryStatus(notif);
 
     let newsMetaHtml = '';
     if (notif.newsHeadline || notif.newsUrl) {
@@ -422,7 +558,7 @@ function renderAlertNotificationItem(notif, shouldSave = true) {
             <div style="margin-top: 8px; padding: 10px 12px; background: rgba(0,0,0,0.18); border: 1px solid var(--border-subtle); border-radius: 6px; display: flex; flex-direction: column; gap: 6px;">
                 <div style="font-size: 0.74rem; font-weight: 700; color: var(--accent-cyan); display: flex; align-items: center; justify-content: space-between;">
                     <span>📰 ${escapeHtml(notif.newsPublisher || 'Breaking Wire')}</span>
-                    ${notif.sentiment ? `<span class="badge-pill ${notif.sentiment.toLowerCase().includes('bull') ? 'badge-bullish' : (notif.sentiment.toLowerCase().includes('bear') ? 'badge-neutral' : 'badge-neutral')}" style="font-size: 0.65rem;">${escapeHtml(notif.sentiment)}</span>` : ''}
+                    ${notif.sentiment ? `<span class="badge-pill ${notif.sentiment.toLowerCase().includes('bull') ? 'badge-bullish' : 'badge-neutral'}" style="font-size: 0.65rem;">${escapeHtml(notif.sentiment)}</span>` : ''}
                 </div>
                 <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-primary); line-height: 1.3;">
                     ${escapeHtml(notif.newsHeadline || '')}
@@ -440,35 +576,90 @@ function renderAlertNotificationItem(notif, shouldSave = true) {
         `;
     }
 
-    const deliveryStatusHtml = notif.delivered ?
-        `<span style="color: var(--accent-green); font-weight: 700; font-size: 0.72rem;">✔ ${escapeHtml(notif.status || 'Delivered Successfully')}</span>` :
-        `<span style="color: var(--accent-red); font-weight: 700; font-size: 0.72rem;">⚠ ${escapeHtml(notif.status || 'Delivery Failed')}</span>`;
+    const statusBadgeMap = {
+        delivered: { label: '✔ Delivered', cls: 'status-delivered' },
+        simulated: { label: '◈ Simulated', cls: 'status-simulated' },
+        failed: { label: '⚠ Failed', cls: 'status-failed' },
+        cooldown_skipped: { label: '⏱ Cooldown Skipped', cls: 'status-cooldown' },
+    };
+    const stMeta = statusBadgeMap[normStatus] || statusBadgeMap.delivered;
+    const statusDetail = notif.statusDetail || notif.error || '';
+    const deliveryStatusHtml = `<span class="alert-status-pill ${stMeta.cls}" title="${escapeHtml(statusDetail)}">${escapeHtml(stMeta.label)}</span>`;
 
     const isGlobal = notif.isGlobalWatchlist || notif.ticker === '*WATCHLIST*';
     const tickerTag = isGlobal ? `🌐 WATCHLIST • ${escapeHtml(notif.ticker)}` : escapeHtml(notif.ticker);
+    const contextPillsHtml = formatAlertContextPills(notif);
+
+    const timeDisplay = (() => {
+        if (!notif.timestamp) return 'Just now';
+        const ts = String(notif.timestamp);
+        if (ts.includes('T')) {
+            const d = new Date(ts);
+            if (!Number.isNaN(d.getTime())) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+        return ts.includes(' ') ? ts.split(' ')[1] : ts;
+    })();
+
+    const retryBtnHtml = notif.id ? `
+        <button type="button" class="btn-alert-retry" onclick="retryAlertHistory('${escapeHtml(notif.id)}')" title="Re-dispatch this alert immediately (bypasses cooldown)">
+            <i data-lucide="rotate-cw" style="width: 11px; height: 11px;"></i>
+            <span>Retry</span>
+        </button>
+    ` : '';
 
     item.innerHTML = `
         <div class="alert-log-header">
             <span class="badge-pill ${notif.sentiment?.toLowerCase().includes('bear') ? 'badge-neutral' : 'badge-bullish'}" style="font-size: 0.7rem;">
-                ${tickerTag} • ${isSim ? 'SIMULATED TRIGGER' : 'LIVE TRIGGER'}
+                ${tickerTag} • ${escapeHtml(normStatus === 'simulated' ? 'SIMULATED' : (normStatus === 'cooldown_skipped' ? 'COOLDOWN' : 'TRIGGER'))}
             </span>
-            <span class="alert-log-time">${notif.timestamp ? (notif.timestamp.includes(' ') ? notif.timestamp.split(' ')[1] : notif.timestamp) : 'Just now'}</span>
+            <span class="alert-log-time">${escapeHtml(timeDisplay)}</span>
         </div>
         <div class="alert-log-title">${escapeHtml(notif.title || '')}</div>
         <div class="alert-log-body">${escapeHtml(notif.message || '')}</div>
+        ${contextPillsHtml}
+        ${notif.error && normStatus === 'failed' ? `<div class="alert-error-line">${escapeHtml(notif.error)}</div>` : ''}
         ${newsMetaHtml}
         <div class="alert-log-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
             <span>Channel: ${escapeHtml(notif.channel || 'Telegram')}${targetDisplay}</span>
-            ${deliveryStatusHtml}
+            <div style="display: inline-flex; align-items: center; gap: 8px;">
+                ${deliveryStatusHtml}
+                ${retryBtnHtml}
+            </div>
         </div>
     `;
 
-    if (shouldSave) {
-        logContainer.insertBefore(item, logContainer.firstChild);
-    } else {
-        logContainer.appendChild(item);
+    logContainer.appendChild(item);
+    if (typeof lucide !== 'undefined') lucide.createIcons({ root: item });
+}
+
+async function retryAlertHistory(historyId) {
+    if (!historyId) return;
+    if (state.isDemoMode || !state.user) {
+        if (typeof showToast === 'function') showToast('Sign in to retry alert dispatch.', 'warning');
+        return;
     }
-    if (typeof lucide !== 'undefined') lucide.createIcons();
+    try {
+        const res = await fetch(`/api/alerts/retry/${encodeURIComponent(historyId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || `Retry failed (${res.status})`);
+        }
+        const entry = data.historyEntry || data.notification;
+        if (entry) {
+            renderAlertNotificationItem(entry, true);
+        }
+        if (typeof showToast === 'function') {
+            showToast(`Re-dispatched alert for ${entry?.ticker || 'asset'}.`, entry?.delivered ? 'success' : 'warning');
+        }
+    } catch (e) {
+        console.error('Alert retry error:', e);
+        if (typeof showToast === 'function') {
+            showToast(e.message || 'Failed to retry alert dispatch.', 'error');
+        }
+    }
 }
 
 // ==============================================================================
@@ -959,20 +1150,31 @@ function evaluateAlertRules(stocksData) {
                     });
                 } else {
                     // Remote Dispatch to Telegram, Discord, Email, or Custom Webhooks
+                    const evalMetrics = {
+                        price: stock.profile?.currentPrice ?? stock.currentPrice ?? null,
+                        rsi: signals.RSI?.value ?? null,
+                        cmf: stock.profile?.cmf ?? signals.CMF?.value ?? null,
+                        convictionScore: stock.aiAnalysis?.convictionScore ?? stock.conviction_score ?? null,
+                    };
                     fetch('/api/alerts/test-trigger', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
+                            alertId: rule.id,
                             ticker: ticker,
                             signalName: rule.signalName || triggerTitle,
+                            signalType: rule.signalType,
+                            category: rule.category,
                             channel: rule.channel,
                             threshold: rule.threshold || triggerMsg,
                             channelTarget: rule.channelTarget,
-                            newsUrl: newsMeta?.url || '#'
+                            newsUrl: newsMeta?.url || '#',
+                            metrics: evalMetrics
                         })
                     }).then(r => r.json()).then(data => {
-                        if (data && data.notification) {
-                            renderAlertNotificationItem(data.notification);
+                        const entry = data?.historyEntry || data?.notification;
+                        if (entry) {
+                            renderAlertNotificationItem(entry, true);
                         }
                     }).catch(e => console.warn('Background alert dispatch error:', e));
                 }
@@ -983,28 +1185,52 @@ function evaluateAlertRules(stocksData) {
 
 async function testTriggerAlert(id, ticker, signalName, channel, threshold = 'Trigger Level Reached', channelTarget = '') {
     try {
+        const stock = state.stocksData?.[ticker] || state.watchlistData?.[ticker] || null;
+        const metrics = stock ? {
+            price: stock.profile?.currentPrice ?? stock.currentPrice ?? null,
+            rsi: stock.signals?.indicators?.RSI?.value ?? null,
+            cmf: stock.profile?.cmf ?? null,
+            convictionScore: stock.aiAnalysis?.convictionScore ?? null,
+        } : {};
+        const payload = { ticker, signalName, channel, threshold, channelTarget, metrics };
+        if (id && id !== 'form-preview') {
+            payload.alertId = id;
+        }
         const res = await fetch('/api/alerts/test-trigger', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticker, signalName, channel, threshold, channelTarget })
+            body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (data.notification) {
-            if (channel === 'Browser Push') {
-                playAlertChime();
-                if ('Notification' in window && Notification.permission === 'granted') {
-                    try {
-                        new Notification(data.notification.title || 'Signal Triggered', {
-                            body: data.notification.message || 'Trigger event fired.',
-                            icon: '/static/img/logo.png'
-                        });
-                    } catch (e) { }
-                }
+        if (data.skipped && data.reason === 'cooldown') {
+            if (typeof showToast === 'function') {
+                showToast(`Cooldown active (${data.remainingSeconds || 0}s remaining). Use Retry in history to force.`, 'info');
             }
-            renderAlertNotificationItem(data.notification);
+            if (data.historyEntry) {
+                renderAlertNotificationItem(data.historyEntry, true);
+            }
+            return;
+        }
+        const entry = data.historyEntry || data.notification;
+        if (data.notification && channel === 'Browser Push') {
+            playAlertChime();
+            if ('Notification' in window && Notification.permission === 'granted') {
+                try {
+                    new Notification(data.notification.title || 'Signal Triggered', {
+                        body: data.notification.message || 'Trigger event fired.',
+                        icon: '/static/img/logo.png'
+                    });
+                } catch (e) { }
+            }
+        }
+        if (entry) {
+            renderAlertNotificationItem(entry, true);
         }
     } catch (e) {
         console.error('Failed to test alert trigger:', e);
+        if (typeof showToast === 'function') {
+            showToast('Failed to dispatch alert trigger.', 'error');
+        }
     }
 }
 
@@ -1018,5 +1244,12 @@ function clearAlertHistory() {
     if (typeof showNotification === 'function') {
         showNotification('Signal activity log cleared', 'info');
     }
+}
+
+if (typeof window !== 'undefined') {
+    window.filterAlertHistory = filterAlertHistory;
+    window.retryAlertHistory = retryAlertHistory;
+    window.loadAlertHistory = loadAlertHistory;
+    window.handleTestTriggerRuleBtn = handleTestTriggerRuleBtn;
 }
 

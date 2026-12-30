@@ -13,16 +13,22 @@
 
         <p style="font-size: 0.84rem; color: var(--text-secondary); line-height: 1.6; margin-bottom: 16px;">
             By default, FinDashIQ runs a high-precision <strong>Built-in Quantitative AI</strong> engine with 100% uptime and full technical indicator synthesis.
-            Optionally connect <strong>Google Gemini 4</strong>, <strong>Anthropic Claude</strong>, or <strong>OpenAI GPT-6</strong> for executive investment memos, dynamic localization, and Copilot Q&amp;A.
+            Optionally connect <strong>Google Gemini Helium / 4</strong>, <strong>Anthropic Claude 5.6</strong>, <strong>OpenAI GPT-6.2 / 6.3</strong>, <strong>xAI Grok</strong>, <strong>DeepSeek</strong>, <strong>Mistral</strong>, <strong>Groq</strong>, <strong>OpenRouter</strong>, or a <strong>Custom / Local OpenAI-Compatible</strong> endpoint (e.g. Ollama).
         </p>
 
         <form id="aiSettingsForm" onsubmit="event.preventDefault(); saveAISettings();" autocomplete="off" data-form-type="other">
             <div style="margin-bottom: 14px;">
                 <label for="aiProviderSelect" class="form-label">AI Provider</label>
                 <select id="aiProviderSelect" class="form-select" onchange="onAIProviderChange()" style="padding: 10px 14px; font-size: 0.9rem;">
-                    <option value="gemini" selected>Google Gemini (Gemini 4 Series)</option>
-                    <option value="anthropic">Anthropic (Claude 5.5 / 5.2 Series)</option>
-                    <option value="openai">OpenAI (GPT-6 Series)</option>
+                    <option value="gemini" selected>Google Gemini (Helium / 4 Series)</option>
+                    <option value="anthropic">Anthropic (Claude 5.6 / 5.2 / 5.5)</option>
+                    <option value="openai">OpenAI (GPT-6.2 / 6.3 Series)</option>
+                    <option value="xai">xAI (Grok 4.7 / 4.3 / 4.20)</option>
+                    <option value="deepseek">DeepSeek (V4.1 Flash / V4 Pro)</option>
+                    <option value="mistral">Mistral (5.0 Flash / Large / Nano)</option>
+                    <option value="groq">Groq (Ultra-Fast LPU)</option>
+                    <option value="openrouter">OpenRouter (Unified Gateway)</option>
+                    <option value="custom">Custom / Local (Ollama / OpenAI-Compat)</option>
                 </select>
             </div>
 
@@ -34,14 +40,40 @@
                     </button>
                 </div>
                 <select id="aiModelSelect" class="form-select" style="padding: 10px 14px; font-size: 0.9rem;">
-                    <option value="gemini-4-hydrogen" selected>Gemini 4 Hydrogen (Fast &amp; Recommended)</option>
+                    <option value="gemini-helium" selected>Gemini Helium (Fast &amp; Recommended)</option>
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Everyday Fast)</option>
                     <option value="gemini-4-neon">Gemini 4 Neon (Balanced Frontier — Paid Tier)</option>
+                    <option value="gemini-4-argon">Gemini 4 Argon (Efficient Frontier — Paid Tier)</option>
                     <option value="gemini-4-carbon">Gemini 4 Carbon (Flagship Reasoning — Paid Tier)</option>
-                    <option value="gemini-4-argon">Gemini 4 Argon (Long-Horizon Frontier — Paid Tier)</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Fast Free-Tier Fallback)</option>
-                    <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (Ultra-Low Latency Free Tier)</option>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Stable Legacy Free Tier)</option>
                 </select>
+            </div>
+
+            <div style="margin-bottom: 14px;">
+                <label for="aiReasoningEffortSelect" class="form-label">Reasoning / Thinking Effort</label>
+                <select id="aiReasoningEffortSelect" class="form-select" style="padding: 10px 14px; font-size: 0.9rem;">
+                    <option value="auto" selected>Auto (Provider Default)</option>
+                    <option value="low">Low (Fastest / Lower Latency)</option>
+                    <option value="medium">Medium (Balanced Analysis)</option>
+                    <option value="high">High (Deep Multi-Step Reasoning)</option>
+                </select>
+                <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 4px;">
+                    Applies to thinking/reasoning-capable models (Gemini Helium/4, OpenAI GPT-6, xAI Grok, Mistral).
+                </div>
+            </div>
+
+            <div id="aiCustomBaseUrlGroup" style="display: none; margin-bottom: 14px;">
+                <label for="aiCustomBaseUrlInput" class="form-label">Custom OpenAI-Compatible Base URL</label>
+                <input
+                    type="url"
+                    id="aiCustomBaseUrlInput"
+                    class="search-input"
+                    placeholder="https://api.example.com/v1 or http://localhost:11434/v1"
+                    autocomplete="off"
+                    style="padding: 9px 14px; font-size: 0.85rem; width: 100%;"
+                >
+                <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 4px;">
+                    Remote endpoints must use HTTPS. Localhost/loopback HTTP (e.g. Ollama) is allowed for admins or when <code>ALLOW_LOCAL_AI_ENDPOINTS=1</code>.
+                </div>
             </div>
 
             <div style="margin-bottom: 14px;">
@@ -50,7 +82,7 @@
                     type="text"
                     id="aiCustomModelInput"
                     class="search-input"
-                    placeholder="Optional override (e.g. gemini-4-neon, claude-opus-5-5, gpt-6.2-astra)"
+                    placeholder="Optional override (e.g. gemini-4-neon, claude-opus-5-6, gpt-6.3-astra, grok-4.7)"
                     autocomplete="off"
                     style="padding: 9px 14px; font-size: 0.85rem; width: 100%;"
                 >

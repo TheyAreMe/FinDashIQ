@@ -251,6 +251,17 @@
             <button type="button" id="btnClearScannerSearch" class="scanner-search-clear-btn" onclick="clearScannerSearch()">✕</button>
         </div>
 
+        <!-- U4: Scanner Sort Selector -->
+        <div class="scanner-sort-wrap">
+            <label for="scannerSortSelect" class="scanner-sort-label">Sort:</label>
+            <select id="scannerSortSelect" class="scanner-sort-select" onchange="handleScannerSortChange(this.value)" aria-label="Sort scanner opportunities">
+                <option value="conviction_desc" selected>AI Conviction (High → Low)</option>
+                <option value="volume_desc">Volume Ratio (High → Low)</option>
+                <option value="change_desc">1D Change (Top Movers)</option>
+                <option value="rsi_asc">RSI (Oversold First)</option>
+            </select>
+        </div>
+
         <div class="scanner-view-switcher" role="group" aria-label="Scanner View Mode">
             <button type="button" id="btnScannerViewCards" class="btn-view-toggle active"
                 onclick="setScannerViewMode('cards')" title="Switch to Grid Card View">
@@ -261,6 +272,25 @@
                 title="Switch to Table Data View">
                 <i data-lucide="table" style="width: 13px; height: 13px;"></i>
                 <span>Table</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- U4: Scanner Batch Watchlist Toolbar -->
+    <div id="scannerBatchBar" class="scanner-batch-bar">
+        <div class="scanner-batch-info">
+            <i data-lucide="check-square" style="width: 14px; height: 14px; color: var(--accent-cyan);"></i>
+            <span id="scannerBatchCountText">0 selected</span>
+            <button type="button" id="btnScannerClearSelection" class="scanner-batch-clear-btn" onclick="clearScannerSelection()" style="display: none;">Clear</button>
+        </div>
+        <div class="scanner-batch-actions">
+            <button type="button" id="btnScannerAddSelected" class="btn-scanner-batch" onclick="batchAddScannerToWatchlist('selected')" disabled>
+                <i data-lucide="list-plus" style="width: 13px; height: 13px;"></i>
+                <span>Add Selected (0)</span>
+            </button>
+            <button type="button" id="btnScannerAddTop5" class="btn-scanner-batch btn-scanner-batch-secondary" onclick="batchAddScannerToWatchlist('top5')">
+                <i data-lucide="zap" style="width: 13px; height: 13px;"></i>
+                <span>Add Top 5</span>
             </button>
         </div>
     </div>

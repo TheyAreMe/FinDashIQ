@@ -129,6 +129,7 @@ async function checkSessionUser() {
             syncAISettingsModalUI();
             updateAIBadges();
             syncCurrencySelects();
+            hydrateAICatalogFromServer();
             if (state.user && state.user.role === 'admin') {
                 loadSystemUpdatesInfo(false);
             }
@@ -311,6 +312,10 @@ async function handleLogin() {
             // Clear login inputs
             if (passwordInput) passwordInput.value = '';
 
+            if (data.user.mustChangePassword && typeof showToast === 'function') {
+                showToast('You signed in with the default initial password (admin123). Please change it now under Profile & Preferences → Password & Security (min 12 chars).', 'warning', 12000);
+            }
+
             // Refresh user-specific watchlist, alerts, scanner, and paper trades
             await Promise.all([
                 fetchForexRates(),
@@ -349,7 +354,7 @@ async function handleLogout() {
     }
     state.user = null;
     state.aiSettings = normalizeClientAISettings(null);
-    _modalDraftApiKeys = { gemini: '', anthropic: '', openai: '' };
+    _modalDraftApiKeys = _createEmptyDraftKeys();
 
     // Completely wipe all user-specific DOM & data immediately
     clearUserSessionDOM();
@@ -535,7 +540,7 @@ async function loadSystemUpdatesInfo(force = false) {
 function renderSystemUpdatesUI(data) {
     if (!data) return;
 
-    const currentVer = data.current_version || '0.1.6';
+    const currentVer = data.current_version || '0.2.0';
     const latestVer = data.latest_version || currentVer;
     const isUpdateAvailable = Boolean(data.update_available);
 
@@ -1087,8 +1092,66 @@ async function handleAdminDeleteUser(targetUsername) {
     }
 }
 
+function _createEmptyDraftKeys() {
+    const keys = {};
+    const ids = (typeof AI_PROVIDER_IDS !== 'undefined' && Array.isArray(AI_PROVIDER_IDS))
+        ? AI_PROVIDER_IDS
+        : ['gemini', 'anthropic', 'openai', 'xai', 'deepseek', 'mistral', 'groq', 'openrouter', 'custom'];
+    ids.forEach(k => { keys[k] = ''; });
+    return keys;
+}
+
 let _modalDraftProvider = 'gemini';
-let _modalDraftApiKeys = { gemini: '', anthropic: '', openai: '' };
+let _modalDraftApiKeys = _createEmptyDraftKeys();
+let _aiCatalogHydrated = false;
+
+async function hydrateAICatalogFromServer(force = false) {
+    if (_aiCatalogHydrated && !force) return;
+    try {
+        const res = await fetch('/api/ai/catalog');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || !data.success || !data.providers || typeof data.providers !== 'object') return;
+
+        if (typeof AI_PROVIDER_CATALOG !== 'undefined') {
+            Object.entries(data.providers).forEach(([pid, cfg]) => {
+                if (!cfg || typeof cfg !== 'object') return;
+                const existing = AI_PROVIDER_CATALOG[pid] || {};
+                AI_PROVIDER_CATALOG[pid] = {
+                    ...existing,
+                    ...cfg,
+                    keyLabel: existing.keyLabel || cfg.keyLabel || `${cfg.name || pid} API Key (Optional)`,
+                    models: Array.isArray(cfg.models) ? cfg.models : (existing.models || [])
+                };
+            });
+        }
+        if (data.deprecatedMigrations && typeof DEPRECATED_MODEL_MIGRATIONS !== 'undefined') {
+            Object.assign(DEPRECATED_MODEL_MIGRATIONS, data.deprecatedMigrations);
+        }
+        _aiCatalogHydrated = true;
+
+        // Keep provider dropdown options synced if modal exists
+        const providerEl = document.getElementById('aiProviderSelect');
+        if (providerEl && typeof AI_PROVIDER_CATALOG !== 'undefined') {
+            const currentVal = providerEl.value;
+            const ids = Object.keys(data.providers);
+            if (ids.length > 0 && providerEl.options.length !== ids.length) {
+                providerEl.innerHTML = '';
+                ids.forEach(pid => {
+                    const p = AI_PROVIDER_CATALOG[pid] || data.providers[pid];
+                    const opt = document.createElement('option');
+                    opt.value = pid;
+                    opt.textContent = p.name || pid;
+                    if (pid === currentVal) opt.selected = true;
+                    providerEl.appendChild(opt);
+                });
+            }
+        }
+        syncAISettingsModalUI();
+    } catch (_e) {
+        // Non-fatal; fallback to bundled static AI_PROVIDER_CATALOG
+    }
+}
 
 function _escHtmlSafe(str) {
     if (typeof escapeHtml === 'function') return escapeHtml(str);
@@ -1107,7 +1170,8 @@ function populateAIModelDropdown(provider, selectedModel = '', liveModels = null
     const cleanProvider = inferAIProvider(provider, selectedModel);
     const cfg = AI_PROVIDER_CATALOG[cleanProvider] || AI_PROVIDER_CATALOG.gemini;
     const baseModels = Array.isArray(liveModels) && liveModels.length > 0 ? liveModels : (cfg.models || []);
-    const targetModel = selectedModel || cfg.defaultModel;
+    const rawTarget = selectedModel || cfg.defaultModel;
+    const targetModel = (typeof migrateClientModelId === 'function') ? migrateClientModelId(rawTarget) : rawTarget;
 
     modelEl.innerHTML = '';
     let foundSelected = false;
@@ -1132,6 +1196,12 @@ function populateAIModelDropdown(provider, selectedModel = '', liveModels = null
     }
 }
 
+function _syncCustomBaseUrlVisibility(provider) {
+    const grp = document.getElementById('aiCustomBaseUrlGroup');
+    if (!grp) return;
+    grp.style.display = provider === 'custom' ? 'block' : 'none';
+}
+
 function syncAISettingsModalUI(providerOverride = null, preferredModel = null) {
     const norm = normalizeClientAISettings(state.aiSettings);
     const provider = providerOverride ? inferAIProvider(providerOverride, preferredModel) : norm.provider;
@@ -1139,6 +1209,8 @@ function syncAISettingsModalUI(providerOverride = null, preferredModel = null) {
 
     const providerEl = document.getElementById('aiProviderSelect');
     const customModelEl = document.getElementById('aiCustomModelInput');
+    const reasoningEl = document.getElementById('aiReasoningEffortSelect');
+    const customBaseUrlEl = document.getElementById('aiCustomBaseUrlInput');
     const apiKeyEl = document.getElementById('aiApiKeyInput');
     const apiKeyLabelEl = document.getElementById('aiApiKeyLabel');
     const docsLinkEl = document.getElementById('aiProviderDocsLink');
@@ -1147,22 +1219,31 @@ function syncAISettingsModalUI(providerOverride = null, preferredModel = null) {
 
     _modalDraftProvider = provider;
     if (providerOverride === null) {
-        _modalDraftApiKeys = { ...norm.apiKeys };
+        _modalDraftApiKeys = { ..._createEmptyDraftKeys(), ...norm.apiKeys };
     }
 
     const serverConfigured = Boolean(norm.configuredProviders && norm.configuredProviders[provider]);
     const keyHint = (norm.keyHints && norm.keyHints[provider]) || (provider === norm.provider ? norm.keyHint : '');
 
     if (providerEl) providerEl.value = provider;
+    _syncCustomBaseUrlVisibility(provider);
     populateAIModelDropdown(provider, preferredModel || (provider === norm.provider ? norm.model : cfg.defaultModel));
     if (customModelEl && providerOverride === null) {
         customModelEl.value = norm.customModel || '';
     }
-    if (apiKeyLabelEl) apiKeyLabelEl.textContent = cfg.keyLabel;
+    if (reasoningEl && providerOverride === null) {
+        reasoningEl.value = norm.reasoningEffort || 'auto';
+    }
+    if (customBaseUrlEl && providerOverride === null) {
+        customBaseUrlEl.value = norm.customBaseUrl || '';
+    }
+    if (apiKeyLabelEl) {
+        apiKeyLabelEl.textContent = cfg.keyLabel || `${cfg.name || provider} API Key (Optional)`;
+    }
     if (apiKeyEl) {
         apiKeyEl.placeholder = serverConfigured
             ? `Saved on server (${keyHint || '••••'}) — leave blank to keep`
-            : cfg.keyPlaceholder;
+            : (cfg.keyPlaceholder || 'API Key...');
         apiKeyEl.value = _modalDraftApiKeys[provider] || '';
     }
     if (hintEl) {
@@ -1177,9 +1258,9 @@ function syncAISettingsModalUI(providerOverride = null, preferredModel = null) {
     if (clearBtn) {
         clearBtn.style.display = serverConfigured ? 'inline-flex' : 'none';
     }
-    if (docsLinkEl) {
+    if (docsLinkEl && cfg.docsUrl) {
         docsLinkEl.href = cfg.docsUrl;
-        docsLinkEl.textContent = `${cfg.docsLabel} →`;
+        docsLinkEl.textContent = `${cfg.docsLabel || 'Provider Docs'} →`;
     }
 }
 
@@ -1199,12 +1280,14 @@ function onAIProviderChange() {
         statusEl.style.display = 'none';
         statusEl.textContent = '';
     }
+    _syncCustomBaseUrlVisibility(nextProvider);
     syncAISettingsModalUI(nextProvider);
 }
 
 async function fetchLiveAIModels() {
     const provider = document.getElementById('aiProviderSelect')?.value || 'gemini';
     const apiKey = document.getElementById('aiApiKeyInput')?.value.trim() || '';
+    const customBaseUrl = document.getElementById('aiCustomBaseUrlInput')?.value.trim() || '';
     const btn = document.getElementById('btnFetchAIModels');
     const statusEl = document.getElementById('aiTestStatus');
     const currentModel = document.getElementById('aiModelSelect')?.value || '';
@@ -1214,7 +1297,7 @@ async function fetchLiveAIModels() {
         const res = await fetch('/api/ai/models', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ provider, apiKey })
+            body: JSON.stringify({ provider, apiKey, customBaseUrl })
         });
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.models) && data.models.length > 0) {
@@ -1251,6 +1334,7 @@ function openAISettings() {
     const statusEl = document.getElementById('aiTestStatus');
 
     document.getElementById('headerUserDropdownMenu')?.classList.remove('show');
+    hydrateAICatalogFromServer();
 
     syncAISettingsModalUI(null);
     if (statusEl) {
@@ -1278,7 +1362,9 @@ async function testAIConnection() {
     const provider = document.getElementById('aiProviderSelect')?.value || 'gemini';
     const apiKey = document.getElementById('aiApiKeyInput')?.value.trim() || '';
     const customModel = document.getElementById('aiCustomModelInput')?.value.trim() || '';
-    const selectedModel = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-4-hydrogen');
+    const reasoningEffort = document.getElementById('aiReasoningEffortSelect')?.value || 'auto';
+    const customBaseUrl = document.getElementById('aiCustomBaseUrlInput')?.value.trim() || '';
+    const selectedModel = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-helium');
     const model = customModel || selectedModel;
     const providerName = AI_PROVIDER_CATALOG[provider]?.name || provider;
     const statusEl = document.getElementById('aiTestStatus');
@@ -1288,7 +1374,16 @@ async function testAIConnection() {
 
     const norm = normalizeClientAISettings(state.aiSettings);
     const hasSaved = Boolean(norm.configuredProviders && norm.configuredProviders[provider]);
-    if (!apiKey && !hasSaved) {
+    if (provider === 'custom') {
+        if (!customBaseUrl) {
+            statusEl.style.display = 'block';
+            statusEl.style.background = 'rgba(239, 68, 68, 0.15)';
+            statusEl.style.color = '#ef4444';
+            statusEl.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+            statusEl.innerHTML = '⚠️ Please enter a Custom OpenAI-Compatible Base URL first.';
+            return;
+        }
+    } else if (!apiKey && !hasSaved) {
         statusEl.style.display = 'block';
         statusEl.style.background = 'rgba(239, 68, 68, 0.15)';
         statusEl.style.color = '#ef4444';
@@ -1308,7 +1403,7 @@ async function testAIConnection() {
         const res = await fetch('/api/test-ai', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ provider, apiKey, model })
+            body: JSON.stringify({ provider, apiKey, model, reasoningEffort, customBaseUrl })
         });
 
         let data;
@@ -1329,13 +1424,13 @@ async function testAIConnection() {
                 if (m.status === 'online') {
                     row = `<span style="color: #10b981;">✅ <strong>${safeModel}</strong>: Active &amp; Responding</span>`;
                 } else if (m.status === 'quota_zero') {
-                    row = `<span style="color: #f59e0b;">💳 <strong>${safeModel}</strong>: Paid Tier / Billing Required (Free Tier quota is 0) — switch to Gemini 4 Hydrogen or Gemini 3.8 Flash</span>`;
+                    row = `<span style="color: #f59e0b;">💳 <strong>${safeModel}</strong>: Paid Tier / Billing Required (Free Tier quota is 0) — switch to Gemini Helium or Gemini 4 Hydrogen</span>`;
                 } else if (m.status === 'overloaded') {
                     row = `<span style="color: #f59e0b;">⏳ <strong>${safeModel}</strong>: Temporary High Demand (503) — traffic spike at provider; fallback model handles queries automatically</span>`;
                 } else if (m.status === 'rate_limited') {
                     row = `<span style="color: #f59e0b;">⏳ <strong>${safeModel}</strong>: Rate Limited / Quota Exceeded${shortMsg ? ` — <span style="opacity:0.85;">${shortMsg}</span>` : ''}</span>`;
                 } else if (m.status === 'timeout') {
-                    row = `<span style="color: #ef4444;">⏱️ <strong>${safeModel}</strong>: Request timed out (high latency on reasoning tier — try Gemini 3.8 Flash or Gemini 3.1 Flash-Lite)</span>`;
+                    row = `<span style="color: #ef4444;">⏱️ <strong>${safeModel}</strong>: Request timed out (high latency on reasoning tier — try Gemini Helium or lower reasoning effort)</span>`;
                 } else {
                     row = `<span style="color: #ef4444;">❌ <strong>${safeModel}</strong>: ${shortMsg}</span>`;
                 }
@@ -1352,7 +1447,7 @@ async function testAIConnection() {
                 statusEl.style.background = 'rgba(245, 158, 11, 0.12)';
                 statusEl.style.color = 'var(--text-primary)';
                 statusEl.style.border = '1px solid rgba(245, 158, 11, 0.35)';
-                html += `<div style="margin-top: 8px; font-size: 0.76rem; color: #f59e0b; border-top: 1px solid rgba(245,158,11,0.25); padding-top: 6px;"><strong>🔑 API Key Verified${_escHtmlSafe(countHint)}:</strong> Your key is valid, but the tested model hit billing quota or latency limits. Click <strong>Fetch Live Models</strong> or choose <strong>Gemini 3.8 Flash</strong> / <strong>Gemini 3.1 Flash-Lite</strong>.</div>`;
+                html += `<div style="margin-top: 8px; font-size: 0.76rem; color: #f59e0b; border-top: 1px solid rgba(245,158,11,0.25); padding-top: 6px;"><strong>🔑 API Key Verified${_escHtmlSafe(countHint)}:</strong> Your key is valid, but the tested model hit billing quota or latency limits. Click <strong>Fetch Live Models</strong> or choose <strong>Gemini Helium</strong>.</div>`;
             } else {
                 statusEl.style.background = 'rgba(239, 68, 68, 0.12)';
                 statusEl.style.color = 'var(--text-primary)';
@@ -1383,14 +1478,19 @@ async function testAIConnection() {
 async function saveAISettings() {
     const provider = document.getElementById('aiProviderSelect')?.value || 'gemini';
     const key = document.getElementById('aiApiKeyInput')?.value.trim() || '';
-    const model = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-4-hydrogen');
+    const model = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-helium');
     const customModel = document.getElementById('aiCustomModelInput')?.value.trim() || '';
+    const reasoningEffort = document.getElementById('aiReasoningEffortSelect')?.value || 'auto';
+    const customBaseUrl = document.getElementById('aiCustomBaseUrlInput')?.value.trim() || '';
+    const statusEl = document.getElementById('aiTestStatus');
 
     _modalDraftApiKeys[provider] = key;
     const savePayload = {
         provider: provider,
         model: model,
-        customModel: customModel
+        customModel: customModel,
+        reasoningEffort: reasoningEffort,
+        customBaseUrl: customBaseUrl
     };
     if (key) savePayload.apiKey = key;
     const nonEmptyDrafts = {};
@@ -1413,10 +1513,20 @@ async function saveAISettings() {
                 body: JSON.stringify(savePayload)
             });
             const data = await res.json();
-            if (res.ok && data.user) {
+            if (!res.ok) {
+                if (statusEl) {
+                    statusEl.style.display = 'block';
+                    statusEl.style.background = 'rgba(239, 68, 68, 0.15)';
+                    statusEl.style.color = '#ef4444';
+                    statusEl.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+                    statusEl.innerHTML = `❌ ${_escHtmlSafe(data.error || 'Failed to save AI settings.')}`;
+                }
+                return;
+            }
+            if (data.user) {
                 state.user = data.user;
                 state.aiSettings = normalizeClientAISettings(data.user.aiSettings);
-                _modalDraftApiKeys = { gemini: '', anthropic: '', openai: '' };
+                _modalDraftApiKeys = _createEmptyDraftKeys();
             }
         } catch (e) {
             console.error('Error saving AI settings to user account:', e);
@@ -1438,8 +1548,10 @@ async function saveAISettings() {
 
 async function clearSavedProviderKey() {
     const provider = document.getElementById('aiProviderSelect')?.value || 'gemini';
-    const model = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-4-hydrogen');
+    const model = document.getElementById('aiModelSelect')?.value || (AI_PROVIDER_CATALOG[provider]?.defaultModel || 'gemini-helium');
     const customModel = document.getElementById('aiCustomModelInput')?.value.trim() || '';
+    const reasoningEffort = document.getElementById('aiReasoningEffortSelect')?.value || 'auto';
+    const customBaseUrl = document.getElementById('aiCustomBaseUrlInput')?.value.trim() || '';
     const providerName = AI_PROVIDER_CATALOG[provider]?.name || provider;
 
     _modalDraftApiKeys[provider] = '';
@@ -1451,7 +1563,7 @@ async function clearSavedProviderKey() {
             const res = await fetch('/api/auth/update-ai-settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider, model, customModel, clearKey: true })
+                body: JSON.stringify({ provider, model, customModel, reasoningEffort, customBaseUrl, clearKey: true })
             });
             const data = await res.json();
             if (res.ok && data.user) {
@@ -1904,6 +2016,7 @@ if (typeof window !== 'undefined') {
     window.onAIProviderChange = onAIProviderChange;
     window.fetchLiveAIModels = fetchLiveAIModels;
     window.syncAISettingsModalUI = syncAISettingsModalUI;
+    window.hydrateAICatalogFromServer = hydrateAICatalogFromServer;
     window.clearSavedProviderKey = clearSavedProviderKey;
     window.enterDemoMode = enterDemoMode;
     window.exitDemoMode = exitDemoMode;

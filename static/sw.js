@@ -1,4 +1,4 @@
-const SW_CACHE_NAME = 'findashiq-static-v1';
+const SW_CACHE_NAME = 'findashiq-static-v0.2.0';
 const PUBLIC_CACHEABLE_API_PATHS = ['/api/ai/catalog', '/api/forex/rates'];
 
 self.addEventListener('install', (event) => {

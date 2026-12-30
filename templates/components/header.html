@@ -40,3 +40,26 @@
         </div>
     </div>
 </header>
+
+<!-- F3: Collapsible Macro Pulse & VIX Regime Ribbon -->
+<div id="macroPulseRibbon" class="macro-pulse-ribbon" role="region" aria-label="Global Macro Market Pulse">
+    <div class="macro-pulse-inner">
+        <div class="macro-pulse-left">
+            <span id="macroRegimeBadge" class="macro-regime-badge regime-calm" title="Market Volatility Regime based on CBOE VIX">
+                <span class="macro-regime-dot"></span>
+                <span>Regime: --</span>
+            </span>
+        </div>
+        <div id="macroPulseItems" class="macro-pulse-items" aria-live="polite">
+            <span class="macro-pulse-loading">Loading macro pulse...</span>
+        </div>
+        <div class="macro-pulse-actions">
+            <button type="button" id="btnMacroPulseRefresh" class="macro-pulse-btn" onclick="loadMacroPulseRibbon(true)" title="Refresh Macro Pulse (bypasses 5m cache)" aria-label="Refresh Macro Pulse">
+                <i data-lucide="refresh-cw" style="width: 12px; height: 12px;"></i>
+            </button>
+            <button type="button" id="btnMacroPulseToggle" class="macro-pulse-btn" onclick="toggleMacroPulseRibbon()" title="Collapse or expand Macro Pulse ribbon" aria-label="Toggle Macro Pulse ribbon" aria-expanded="true">
+                <i data-lucide="chevron-up" id="macroPulseToggleIcon" style="width: 13px; height: 13px;"></i>
+            </button>
+        </div>
+    </div>
+</div>
