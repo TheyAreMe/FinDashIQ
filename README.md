@@ -81,7 +81,7 @@ FinDashIQ provides a privacy-first, sovereign, web-based financial analytics ter
 ### 5. 🔔 Signal Alerts & Notifications Hub (Tab 5)
 
 <p align="center">
-  <img src="static/img/tab_notifications.png?v=0.2.0" alt="Signal Alerts & Notifications Hub" width="100%">
+  <img src="static/img/tab_alerts.png?v=0.2.0" alt="Signal Alerts & Notifications Hub" width="100%">
 </p>
 
 * **Multi-Factor & Global Watchlist Triggers**: Rules for SuperTrend flips, Moving Average crosses, Bollinger breakouts, RSI/Stochastic extremes, CMF/VWAP shifts, breaking catalyst wires, and AI conviction changes — including `*WATCHLIST*` portfolio-wide monitoring.
